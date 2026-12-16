@@ -71,7 +71,14 @@ All steps have been tested on real scans; times are for one 15 × 10 cm photo on
 
 - Description = batch description + the back text (once confirmed in review).
 - Keywords: `scanned`, plus the date keywords above, plus `back-unreadable` where it applies.
-- **Risk to test first:** PhotoKit's add-only access sets the creation date but has no API for captions or keywords. The plan is to write them into the HEIC's own metadata (XMP/IPTC description and keywords), which Photos reads on import. This must be confirmed before building the UI around it.
+- **Captions and keywords go in the file (tested, milestone 1).** PhotoKit's add-only access has no API for captions or keywords, but Photos reads them from the HEIC on import. Written with ImageIO's IPTC dictionary (which ImageIO mirrors into XMP), Photos showed all of them, with German umlauts intact:
+  - IPTC `Caption/Abstract` → caption
+  - IPTC `Keywords` → keywords
+  - IPTC `ObjectName` → title
+  - EXIF `DateTimeOriginal` → date
+- **Dates:** without `creationDate`, Photos used the file's EXIF date as local time (12:00 stayed 12:00). If `creationDate` is set, it wins, so it must be built in the local time zone: a UTC noon showed as 14:00. Simplest rule: write the EXIF date and don't set `creationDate`.
+- Don't write partial dates into XMP (`photoshop:DateCreated = "1998-07"`): ImageIO turned it into a wrong EXIF date (1 July, 19:00). Partial dates are handled only by the date rules above.
+- Photos access needs a real app bundle with `NSPhotoLibraryAddUsageDescription`. A bare command-line tool is refused without a prompt.
 - Add-only access cannot create albums. Batches are grouped by keyword instead, e.g. `batch-2026-12-16-1`, or albums are left to the user.
 
 ## The app
@@ -114,7 +121,7 @@ open_scanner/
 
 ## Milestones
 
-1. **Photos metadata check.** Write a HEIC with XMP description and keywords plus a date, add it with add-only access, and confirm Photos shows all of it. Decides how metadata works.
+1. ~~**Photos metadata check.**~~ Done: caption, keywords, title and date all come through from the file's IPTC/EXIF metadata with add-only access (see Dates and metadata).
 2. **ScannerCore.** Move the patched Epson code and libusb into the repo as a static library with the C shim. Command-line `scan` tool. Error cases: no paper, jam, double feed, scanner busy, unplugged mid-scan.
 3. **Pipeline.** Port the scratchpad tools (`notch`, trim, `vision`) into the Swift `Pipeline` module, with a command-line tool that runs it on saved scans. Add test images: boys at table, boys at door, handwriting back, blank back.
 4. **App.** Batch panel, scan progress, review grid, add to Photos.
