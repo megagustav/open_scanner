@@ -367,10 +367,20 @@ struct PhotoCell: View {
     var size: Double = 170
     /// The thumbnail fades in the first time it's shown (not again when scrolled back into view).
     @State private var revealed = false
+    private var isFailed: Bool { if case .failed = item.state { true } else { false } }
 
     var body: some View {
         VStack(spacing: 6) {
             ZStack {
+                // Until the picture is ready: a grey square the size of a print's short side, so the grid doesn't
+                // jump. It stays underneath while the picture fades in over it, then fades out with it.
+                if !isFailed {
+                    let faded = item.thumbnail != nil && (revealed || item.thumbnailShown)
+                    RoundedRectangle(cornerRadius: 3).fill(.quaternary)
+                        .frame(width: size * 0.85 * 2 / 3, height: size * 0.85 * 2 / 3)
+                        .overlay { if item.thumbnail == nil { ProgressView().controlSize(.small) } }
+                        .opacity(faded ? 0 : 1)
+                }
                 if let thumb = item.thumbnail {
                     Image(nsImage: thumb).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 3))
@@ -381,13 +391,20 @@ struct PhotoCell: View {
                         .onAppear {
                             guard !item.thumbnailShown else { return }
                             item.thumbnailShown = true
-                            withAnimation(.easeIn(duration: 0.4)) { revealed = true }
+                            withAnimation(.easeInOut(duration: 0.45)) { revealed = true }
                         }
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(selected ? Color.accentColor : .clear, lineWidth: 3))
                 } else if case .failed(let why) = item.state {
                     Label(why, systemImage: "xmark.octagon").font(.caption).padding()
-                } else {
-                    ProgressView()
+                }
+                // The back goes to Photos too (a drawing, say): a second card peeking out.
+                if item.importBack && item.state != .added {
+                    Image(systemName: "rectangle.on.rectangle.angled")
+                        .font(.caption).padding(4)
+                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 4))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(6)
+                        .help("The back is added to Photos too")
                 }
                 if item.state == .added {
                     Image(systemName: "checkmark.circle.fill").font(.largeTitle)
