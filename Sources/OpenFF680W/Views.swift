@@ -150,7 +150,7 @@ struct BatchPanel: View {
             }
         }
         .formStyle(.grouped)
-        .panel("Import")
+        .panel("Next Scan")
         .task {
             // macOS puts the cursor in the first field (Year) when the window opens, which hides its hint.
             // Start with nothing selected; a click into a field works as usual.
@@ -173,12 +173,16 @@ struct PhotoGrid: View {
     @FocusState private var gridFocused: Bool
     @State private var quickLookURL: URL?
     @State private var quickLookURLs: [URL] = []
+    /// The photo the arrow keys move from (the anchor stays put while ⇧ extends the selection).
+    @State private var cursor: PhotoItem.ID?
+    @State private var gridWidth: Double = 0
 
     var body: some View {
         if session.items.isEmpty {
             ContentUnavailableView("No scans yet", systemImage: "photo.stack",
                                    description: Text("Put photos in the feeder, face down, and press Scan."))
         } else {
+            ScrollViewReader { scroller in
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 14)], spacing: 14) {
                     ForEach(session.items) { item in
@@ -188,6 +192,7 @@ struct PhotoGrid: View {
                             .contextMenu { menu(for: item) }
                             .photoDrag(item.id, session: session)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("grid")) } action: { frames[item.id] = $0 }
+                            .id(item.id)
                     }
                 }
                 .padding(14)
@@ -206,6 +211,8 @@ struct PhotoGrid: View {
                 }
                 .coordinateSpace(.named("grid"))
             }
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { gridWidth = $0 }
+            .onChange(of: cursor) { if let cursor { withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(cursor) } } }
             .photoDragContainer(session: session)
             .gesture(MagnifyGesture()
                 .onChanged { g in
@@ -221,6 +228,10 @@ struct PhotoGrid: View {
                 quickLook()
                 return .handled
             }
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+                move(press.key, extend: press.modifiers.contains(.shift), toEnd: press.modifiers.contains(.option))
+                return .handled
+            }
             .quickLookPreview($quickLookURL, in: quickLookURLs)
             .onDeleteCommand { session.remove(session.selection) }
             .contextMenu {
@@ -228,6 +239,49 @@ struct PhotoGrid: View {
                     Button("Clear Added Photos") { session.clearAdded() }
                 }
             }
+            }
+        }
+    }
+
+    /// Photos per row, as the adaptive grid lays them out.
+    private var columns: Int {
+        max(1, Int((gridWidth - 28 + 14) / (size + 14)))
+    }
+
+    /// Arrow keys: move to the next photo (up and down: a row). ⌥: to the start or end of the row
+    /// (up and down: the first or last photo). ⇧: extend the selection from where it started.
+    private func move(_ key: KeyEquivalent, extend: Bool, toEnd: Bool) {
+        let items = session.items
+        guard !items.isEmpty else { return }
+        let from = [cursor, session.selectionAnchor].compactMap { $0 }.first { session.selection.contains($0) }
+            ?? session.selectedItems.last?.id
+        guard let from, let i = items.firstIndex(where: { $0.id == from }) else {
+            // Nothing selected yet: start at the first photo.
+            session.selection = [items[0].id]; session.selectionAnchor = items[0].id; cursor = items[0].id
+            return
+        }
+        let n = columns, rowStart = i - i % n
+        let target: Int
+        switch (key, toEnd) {
+        case (.leftArrow, false): target = i - 1
+        case (.rightArrow, false): target = i + 1
+        case (.upArrow, false): target = i - n
+        // Down into a shorter last row: its last photo.
+        case (.downArrow, false): target = rowStart + n < items.count ? min(i + n, items.count - 1) : i + n
+        case (.leftArrow, true): target = rowStart
+        case (.rightArrow, true): target = min(items.count - 1, rowStart + n - 1)
+        case (.upArrow, true): target = 0
+        default: target = items.count - 1
+        }
+        // Past the first or last row: stay put (left and right stop at the ends too).
+        guard target >= 0, target < items.count else { return }
+        let to = items[target].id
+        cursor = to
+        if extend, let anchor = session.selectionAnchor, let a = items.firstIndex(where: { $0.id == anchor }) {
+            session.selection = Set(items[min(a, target)...max(a, target)].map(\.id))
+        } else {
+            session.selection = [to]
+            session.selectionAnchor = to
         }
     }
 
@@ -270,6 +324,7 @@ struct PhotoGrid: View {
            let b = session.items.firstIndex(where: { $0.id == item.id }) {
             let range = Set(session.items[min(a, b)...max(a, b)].map(\.id))
             session.selection = flags.contains(.command) ? session.selection.union(range) : range
+            cursor = item.id
             return
         }
         if flags.contains(.command) {
@@ -278,6 +333,7 @@ struct PhotoGrid: View {
             session.selection = [item.id]
         }
         session.selectionAnchor = item.id
+        cursor = item.id
     }
 
     /// Drag a rectangle to select the photos it touches (with ⌘ or ⇧: add to the selection).
