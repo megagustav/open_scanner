@@ -1,6 +1,6 @@
 // osscan: command-line test tool for the FF-680W.
 //   osscan status               is the scanner there, is a photo loaded?
-//   osscan scan FOLDER [--simplex] [--no-skew] [--quality N]
+//   osscan scan FOLDER [--simplex] [--no-skew] [--fast] [--quality N]
 import Foundation
 import Scanner
 
@@ -12,7 +12,7 @@ func say(_ s: String) {
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let command = args.first, ["status", "scan"].contains(command), command == "status" || args.count >= 2 else {
-    print("usage: osscan status | osscan scan FOLDER [--simplex] [--no-skew] [--quality N]")
+    print("usage: osscan status | osscan scan FOLDER [--simplex] [--no-skew] [--fast] [--quality N]")
     exit(2)
 }
 
@@ -38,7 +38,7 @@ do {
     sigint.resume()
 
     var count = 0
-    try scanner.scan(jpegQuality: quality, duplex: duplex, skewCorrection: !args.contains("--no-skew")) { side in
+    try scanner.scan(jpegQuality: quality, duplex: duplex, skewCorrection: !args.contains("--no-skew"), highSpeed: args.contains("--fast")) { side in
         let name = String(format: "photo%02d_%@_%dx%d.jpg", side.sheet + 1, side.isBack ? "b" : "a", side.width, side.height)
         do {
             try side.jpeg.write(to: folder.appendingPathComponent(name))

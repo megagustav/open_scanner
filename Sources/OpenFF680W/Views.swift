@@ -285,7 +285,7 @@ struct ItemInspector: View {
                 }
             }
 
-            if item.backThumbnail != nil || item.settings.readBacks {
+            if item.settings.readBacks {
                 Section {
                     if let back = item.backThumbnail {
                         Image(nsImage: back).resizable().scaledToFit().frame(maxHeight: 200)

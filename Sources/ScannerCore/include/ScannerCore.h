@@ -40,6 +40,7 @@ typedef struct {
     int jpeg_quality;     // 1-100; open_scanner uses 100
     int duplex;           // 1 = both sides
     int skew_correction;  // 1 = straighten crooked photos (scanner crops to the straightened photo)
+    int high_speed;       // 1 = the scanner's high-speed mode
 } sc_settings;
 
 // Called on a background thread for each side as it arrives.

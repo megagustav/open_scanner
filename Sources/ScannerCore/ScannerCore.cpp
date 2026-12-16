@@ -195,6 +195,7 @@ sc_status sc_scan(sc_scanner* s, const sc_settings* settings, sc_image_callback 
     int quality = settings && settings->jpeg_quality >= 1 && settings->jpeg_quality <= 100 ? settings->jpeg_quality : 100;
     bool duplex = settings ? settings->duplex != 0 : true;
     bool skew = settings ? settings->skew_correction != 0 : true;
+    bool fast = settings ? settings->high_speed != 0 : false;
 
     std::string json = std::string("{")
         + "\"functionalUnitType\":{\"int\":2},"          // feeder
@@ -206,7 +207,7 @@ sc_status sc_scan(sc_scanner* s, const sc_settings* settings, sc_image_callback 
         + "\"skewCorrection\":{\"boolean\":" + (skew ? "true" : "false") + "},"
         + "\"imageFormat\":{\"int\":1},"                 // JPEG
         + "\"JPEGQuality\":{\"int\":" + std::to_string(quality) + "},"
-        + "\"scanningMode\":{\"int\":0},"                // normal speed
+        + "\"scanningMode\":{\"int\":" + (fast ? "1" : "0") + "},"  // 0 normal, 1 high speed
         + "\"workFolder\":{\"string\":\"" + sc_work_path() + "\"}"
         + "}";
 

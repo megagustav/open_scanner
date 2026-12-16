@@ -74,11 +74,12 @@ public final class FastFotoScanner: @unchecked Sendable {
 
     /// Scans everything in the feeder. Blocks until done.
     /// `onSide` is called on a background thread for each side as it arrives.
-    public func scan(jpegQuality: Int = 100, duplex: Bool = true, skewCorrection: Bool = true,
+    public func scan(jpegQuality: Int = 100, duplex: Bool = true, skewCorrection: Bool = true, highSpeed: Bool = false,
                      onSide: @escaping (ScannedSide) -> Void) throws {
         final class Box { let fn: (ScannedSide) -> Void; init(_ fn: @escaping (ScannedSide) -> Void) { self.fn = fn } }
         let box = Box(onSide)
-        var settings = sc_settings(jpeg_quality: Int32(jpegQuality), duplex: duplex ? 1 : 0, skew_correction: skewCorrection ? 1 : 0)
+        var settings = sc_settings(jpeg_quality: Int32(jpegQuality), duplex: duplex ? 1 : 0, skew_correction: skewCorrection ? 1 : 0,
+                                   high_speed: highSpeed ? 1 : 0)
         let ctx = Unmanaged.passRetained(box).toOpaque()
         defer { Unmanaged<Box>.fromOpaque(ctx).release() }
         let status = sc_scan(handle, &settings, { ctx, img in
