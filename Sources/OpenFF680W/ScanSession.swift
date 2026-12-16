@@ -56,6 +56,8 @@ final class ScanSession {
 
     var selectedItems: [PhotoItem] { items.filter { selection.contains($0.id) } }
     var readyItems: [PhotoItem] { items.filter { $0.state == .ready } }
+    /// Photos that "Add to Photos" will create: each ready photo, plus its back where "Import back" is on.
+    var photosToAdd: Int { readyItems.reduce(0) { $0 + 1 + ($1.importBack && $1.backThumbnail != nil ? 1 : 0) } }
 
     // MARK: Scanning
 
@@ -232,6 +234,7 @@ final class ScanSession {
                             let backFile = item.folder.appendingPathComponent("back." + options.output.fileExtension)
                             try backData.write(to: backFile)
                             try await PhotosImporter.add(backFile)
+                            added += 1
                         }
                     }
                     item.state = .added

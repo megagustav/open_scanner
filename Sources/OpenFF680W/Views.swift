@@ -39,7 +39,7 @@ struct ContentView: View {
                 Button {
                     session.addToPhotos()
                 } label: {
-                    Label(session.readyItems.isEmpty ? "Add to Photos" : "Add \(session.readyItems.count) to Photos",
+                    Label(session.readyItems.isEmpty ? "Add to Photos" : "Add \(session.photosToAdd) to Photos",
                           systemImage: "photo.badge.plus")
                         .labelStyle(.titleAndIcon)
                 }
