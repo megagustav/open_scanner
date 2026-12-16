@@ -45,6 +45,16 @@ public struct RGBImage: Sendable {
     }
 
     /// Removes `margin` pixels from every side.
+    /// The pixels inside `rect` (clamped to the image).
+    public func cropped(to rect: CGRect) -> RGBImage {
+        let x0 = max(0, Int(rect.minX)), y0 = max(0, Int(rect.minY))
+        let x1 = min(width, Int(rect.maxX.rounded(.up))), y1 = min(height, Int(rect.maxY.rounded(.up)))
+        guard x1 > x0, y1 > y0 else { return RGBImage(width: 1, height: 1, pixels: [255, 255, 255, 255]) }
+        var out = [UInt8](); out.reserveCapacity((x1 - x0) * (y1 - y0) * 4)
+        for y in y0..<y1 { out += pixels[((y * width + x0) * 4)..<((y * width + x1) * 4)] }
+        return RGBImage(width: x1 - x0, height: y1 - y0, pixels: out)
+    }
+
     public func trimmed(by margin: Int) -> RGBImage {
         guard margin > 0, width > 2 * margin, height > 2 * margin else { return self }
         let w = width - 2 * margin, h = height - 2 * margin

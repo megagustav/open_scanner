@@ -311,6 +311,17 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("24.11.92", .back)?.date == .day(year: 1992, month: 11, day: 24))
         #expect(parse("14:30", .back) == nil)
         #expect(parse("Juni 2001", .back)?.date == .month(year: 2001, month: 6))
+        // Dot-matrix month names read a letter off; a print code before a month/year isn't a day.
+        #expect(parse("JUMI 2002 NEG (33 ) P4", .back)?.date == .month(year: 2002, month: 6))
+        #expect(parse("F3 12/97", .back)?.date == .month(year: 1997, month: 12))
+        // Only one order is a real date: month/day/year, certain.
+        let us = parse("DSC_4847.jpg 08/30/04 23:16", .back)
+        #expect(us?.date == .day(year: 2004, month: 8, day: 30))
+        #expect(us?.certain == true)
+        // Several orders work: the usual one here (day first), flagged.
+        #expect(parse("03/04/05", .back)?.date == .day(year: 2005, month: 4, day: 3))
+        #expect(parse("03/04/05", .back)?.certain == false)
+        #expect(parse("P3 06.00", .back)?.date == .month(year: 2000, month: 6))
         #expect(parse("Dec '97", .back)?.date == .month(year: 1997, month: 12))
         #expect(parse(":11'93.", .back)?.date == .month(year: 1993, month: 11))
         // Old prints: '26 is far more likely 1992 read upside down than 2026, and two-digit years from 70 are 19xx.
@@ -345,6 +356,24 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(striped.date == .day(year: 1992, month: 11, day: 22))
         // A photo without an imprint.
         #expect(DateDetector.front(try fixture("faces_sideways")) == nil)
+    }
+
+    /// A Kodak dot-matrix backprint, "<3> 03.04" (upside down): month.year, so March 2004, with the order a guess.
+    @Test func readsADotMatrixBackprint() throws {
+        let found = try #require(DateDetector.back(try fixture("back_dot_matrix_upside_down")))
+        #expect(found.date == .month(year: 2004, month: 3))
+        #expect(found.region != nil)
+    }
+
+    /// A camera clock that was never set: the front can't be later than the print, or years before it.
+    @Test func distrustsAnImpossibleImprint() {
+        let front = DateDetector.Found(date: .day(year: 1989, month: 4, day: 23), source: .front, text: "23 4 '89", certain: true)
+        let back = DateDetector.Found(date: .month(year: 1997, month: 12), source: .back, text: "12/97", certain: true)
+        let order = DateDetector.ordered(front: front, back: back)
+        #expect(order.first?.date == back.date)
+        #expect(order.first?.certain == false)
+        let recent = DateDetector.Found(date: .day(year: 1997, month: 11, day: 2), source: .front, text: "'97 11 2", certain: true)
+        #expect(DateDetector.ordered(front: recent, back: back).first?.date == recent.date)
     }
 
     /// A faint blue lab stamp, month'year.

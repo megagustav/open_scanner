@@ -92,6 +92,8 @@ struct ItemInspector: View {
             }
 
             Section("Date and Time") {
+                // With Autodetect on, each photo shows the date found on it (or the batch date) directly.
+                if !item.settings.detectDates {
                 Toggle("Use batch date", isOn: Binding(
                     get: { item.dateOverride == nil },
                     set: { useBatch in
@@ -99,23 +101,17 @@ struct ItemInspector: View {
                         item.timeOverride = useBatch ? nil : session.batchTime
                         loadDateFields()
                     }))
+                }
                 if item.readingDate {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         NoteText("Reading the date printed on the photo…")
                     }
                 }
-                if let found = item.detectedDate, item.dateOverride == found.date {
-                    HStack(alignment: .firstTextBaseline) {
-                        NoteText((found.source == .front ? "Found on the front: " : "Found on the back: ") + "“\(found.text)”"
-                                 + (found.certain ? "" : ". Not fully legible, or the order of day and month is a guess."))
-                        if !item.dateChecked {
-                            Spacer()
-                            Button("Date Is Correct") { item.dateChecked = true }
-                        }
-                    }
+                if !item.dateCandidates.isEmpty {
+                    DateCandidates(item: item) { loadDateFields() }
                 }
-                if item.dateOverride != nil {
+                if item.dateOverride != nil || item.settings.detectDates {
                     DateFields(year: $year, month: $month, day: $day, time: $time)
                         .onChange(of: [year, month, day, time]) { saveDateFields() }
                     let note = dateNote(date: PhotoDate(year: year, month: month, day: day), timeText: time)
@@ -207,18 +203,74 @@ struct ItemInspector: View {
         .onChange(of: item.id) { loadDateFields(); focused = nil; files = [:] }
         // A printed date read in the background arrives after the panel is shown.
         .onChange(of: item.detectedDate?.date) { loadDateFields() }
+        .onChange(of: item.dateCandidates.count) { loadDateFields() }
+        // Showing the batch date: follow changes to it.
+        .onChange(of: [session.year, session.month, session.day, session.time]) {
+            if item.dateOverride == nil { loadDateFields() }
+        }
     }
 
     private func loadDateFields() {
-        (year, month, day) = dateFieldTexts(item.dateOverride)
-        time = item.timeOverride?.text ?? ""
+        if item.dateOverride == nil && item.settings.detectDates {
+            (year, month, day, time) = (session.year, session.month, session.day, session.time)
+        } else {
+            (year, month, day) = dateFieldTexts(item.dateOverride)
+            time = item.timeOverride?.text ?? ""
+        }
+        // Looking at the photo with its date close-up is the check.
+        if !item.dateCandidates.isEmpty { item.dateChecked = true }
     }
 
     private func saveDateFields() {
+        // Still showing the batch date: nothing of its own to save.
+        if item.dateOverride == nil
+            && (year, month, day, time) == (session.year, session.month, session.day, session.time) { return }
         if let d = PhotoDate(year: year, month: month, day: day) {
             if d != item.dateOverride { item.dateChecked = true }  // typed by hand
             item.dateOverride = d
         }
         item.timeOverride = PhotoTime(time)
+    }
+}
+
+/// Close-ups of the dates printed on the photo, to check against the fields. With dates on both sides,
+/// clicking one uses it.
+struct DateCandidates: View {
+    @Bindable var item: PhotoItem
+    var changed: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(item.dateCandidates) { c in
+                let inUse = item.dateOverride == c.found.date
+                Button {
+                    item.use(c.found)
+                    changed()
+                } label: {
+                    ZStack(alignment: .topLeading) {
+                        if let crop = c.crop {
+                            Image(nsImage: crop).resizable().scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: 64)
+                        } else {
+                            Text(c.found.text).frame(maxWidth: .infinity, minHeight: 40)
+                        }
+                        if item.dateCandidates.count > 1 {
+                            Text(c.found.source == .front ? "Front" : "Back")
+                                .font(.caption2).padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 3))
+                                .padding(4)
+                        }
+                    }
+                    .background(c.found.source == .front ? Color.black.opacity(0.85) : Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5)
+                        .stroke(inUse && item.dateCandidates.count > 1 ? Color.accentColor : .clear, lineWidth: 2))
+                    .opacity(inUse || item.dateCandidates.count == 1 ? 1 : 0.6)
+                }
+                .buttonStyle(.plain)
+                .disabled(item.dateCandidates.count == 1)
+                .help(c.found.source == .front ? "Printed on the front" : "Printed on the back")
+            }
+        }
     }
 }

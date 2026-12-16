@@ -20,6 +20,30 @@ public enum DateDetector {
         public let text: String
         /// False when the order of day/month/year had to be guessed (e.g. "03.04").
         public let certain: Bool
+        /// Where it was read, as a fraction of the picture (front) or the back (top-left origin).
+        public var region: CGRect?
+        /// Clockwise quarter turns that make the region read the right way up.
+        public var turns = 0
+    }
+
+    /// Both sides' dates, the one to use first. The front's (when it was taken) normally wins over the back's
+    /// (when it was printed), but a photo can't be printed before it was taken, and years between the two
+    /// usually mean the camera's clock was never set: then the back's, flagged for a check.
+    public static func ordered(front: Found?, back: Found?) -> [Found] {
+        guard let front, let back else { return [front, back].compactMap { $0 } }
+        func months(_ d: PhotoDate) -> Int? {
+            switch d {
+            case let .day(y, m, _), let .month(y, m): y * 12 + m
+            case let .season(y, s): y * 12 + s.middleMonth
+            case let .year(y): y * 12 + 6
+            case .unknown: nil
+            }
+        }
+        guard let f = months(front.date), let b = months(back.date), f > b + 1 || b - f > 12 else { return [front, back] }
+        var unsure = Found(date: back.date, source: .back, text: back.text, certain: false)
+        unsure.region = back.region
+        unsure.turns = back.turns
+        return [unsure, front]
     }
 
     // MARK: Reading images
@@ -36,7 +60,10 @@ public enum DateDetector {
         let turns = upright ? [0, 1, 3] : [0, 1, 2, 3]
         for reading in SevenSegment.read(mask: hit, width: picture.width, height: picture.height, orientations: turns) {
             // As read; or, when that isn't a likely date, with one faded digit taken as its nearest alternative.
-            for (k, text) in ([reading.text] + reading.variants).enumerated() {
+            // Regroup only what already looks like an imprint: in groups, and nearly every digit read cleanly.
+            let regroup = reading.text.contains(" ") && reading.exact >= reading.digits - 1
+            let texts = ([reading.text] + reading.variants).flatMap { regroup ? [$0] + regrouped($0) : [$0] }
+            for (k, text) in texts.enumerated() {
                 guard let found = parse([text], source: .front) else { continue }
                 let plausible = imprintYears.contains(yearOf(found.date))
                 if k > 0 && (best.map { imprintYears.contains(yearOf($0.found.date)) } ?? false) { break }
@@ -45,15 +72,50 @@ public enum DateDetector {
                 if score > best?.score ?? -1 {
                     // Only a clean reading of every digit counts as certain.
                     let clean = found.certain && k == 0 && reading.exact == reading.digits
-                    best = (Found(date: found.date, source: .front, text: text, certain: clean), score)
+                    best = (Found(date: found.date, source: .front, text: text, certain: clean,
+                                  region: reading.region, turns: reading.turns), score)
                 }
             }
         }
         return best?.found
     }
 
+    /// Where `found` was read, with some room around it, turned so it reads the right way up.
+    public static func crop(of found: Found, in img: RGBImage) -> RGBImage? {
+        guard let r = found.region else { return nil }
+        let w = Double(img.width), h = Double(img.height)
+        let rect = CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h)
+        let pad = min(rect.width, rect.height) * 0.6 + 12
+        return img.cropped(to: rect.insetBy(dx: -pad, dy: -pad)).rotated(clockwiseQuarterTurns: found.turns)
+    }
+
+    /// Dot-matrix print joined up and down only: its dots overlap sideways but sit ~1 mm apart vertically, so
+    /// closing the vertical gaps makes solid characters without running neighbouring ones together.
+    public static func closedVertically(_ img: RGBImage, length: Int = 31) -> CGImage? {
+        let ci = CIImage(cgImage: img.cgImage())
+        let closed = ci.clampedToExtent()
+            .applyingFilter("CIMorphologyRectangleMinimum", parameters: ["inputWidth": 1, "inputHeight": length])
+            .applyingFilter("CIMorphologyRectangleMaximum", parameters: ["inputWidth": 1, "inputHeight": length])
+            .cropped(to: ci.extent)
+        return CIContext().createCGImage(closed, from: ci.extent)
+    }
+
+    /// Five digits can't be split into pairs: "23 499" may be 23 4 '99 or 2 3 '499… Every split into day, month
+    /// and a two-digit year, keeping the apostrophe before the year.
+    static func regrouped(_ text: String) -> [String] {
+        let digits = text.filter(\.isNumber)
+        guard digits.count == 5 else { return [] }
+        let d = Array(digits).map(String.init)
+        let marked = text.contains("'")
+        return [(2, 1), (1, 2), (2, 2)].map { a, b in
+            let g1 = d[0..<a].joined(), g2 = d[a..<(a + b)].joined(), g3 = d[(a + b)...].joined()
+            // Year first or last; an apostrophe marks it.
+            return text.hasPrefix("'") ? "'\(g1) \(g2) \(g3)" : "\(g1) \(g2) \(marked ? "'" : "")\(g3)"
+        }
+    }
+
     /// The back as dark ink on white: faint stamps darkened, the paper maker's yellow watermark dropped,
-    /// and the dots of dot-matrix backprints joined into strokes.
+    /// small gaps closed.
     public static func backInk(_ img: RGBImage) -> RGBImage {
         let w = img.width, h = img.height
         var level = [UInt8](repeating: 255, count: w * h)
@@ -110,23 +172,51 @@ public enum DateDetector {
     public static func back(_ back: RGBImage) -> Found? {
         let ink = backInk(back)
         // Read every way up; a date read more than once wins over a one-off misreading.
-        var all: [Found] = []
+        var all: [(found: Found, confidence: Float)] = []
         for turns in 0..<4 {
-            let lines = recognise(ink.rotated(clockwiseQuarterTurns: turns), maxSide: 2400, words: false)
-            for line in lines { if let found = parse([line], source: .back) { all.append(found) } }
+            let turned = ink.rotated(clockwiseQuarterTurns: turns)
+            // As printed, and with dot-matrix print joined into strokes (the closing runs down the turned image,
+            // so across the four turns it covers both directions).
+            var images = [turned]
+            // Printers space their dots differently (Kodak minilabs ~1 mm, others ~0.5 mm): close for both.
+            for length in [13, 25] {
+                if let cg = closedVertically(turned, length: length), let closed = try? RGBImage(cgImage: cg) { images.append(closed) }
+            }
+            for (line, box, confidence, upright) in images.flatMap({ recogniseLines($0, maxSide: 2400) }) {
+                guard var found = parse([line], source: .back) else { continue }
+                found.region = SevenSegment.unturned(box, turns: turns)
+                // Text is read even when it's sideways or upside down; its corners say which way it runs.
+                found.turns = (turns + upright) % 4
+                all.append((found, confidence))
+            }
         }
-        let counts = Dictionary(grouping: all, by: { $0.date }).mapValues(\.count)
-        return all.max { (rank($0), counts[$0.date] ?? 0) < (rank($1), counts[$1.date] ?? 0) }
+        // Text is sometimes read upside down too; the right way up is read with more confidence.
+        let counts = Dictionary(grouping: all, by: { $0.found.date }).mapValues(\.count)
+        return all.max { a, b in
+            (rank(a.found), counts[a.found.date] ?? 0, a.confidence) < (rank(b.found), counts[b.found.date] ?? 0, b.confidence)
+        }?.found
     }
 
-    public static func recognise(_ img: RGBImage, maxSide: Int, words: Bool) -> [String] {
+    /// Lines of text and where they are (fractions of the image, top-left origin).
+    /// The last value: clockwise quarter turns that make the line read the right way up.
+    public static func recogniseLines(_ img: RGBImage, maxSide: Int) -> [(String, CGRect, Float, Int)] {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         // Backprints are small (2–3 mm on a 10 cm print); the default skips text under 1/32 of the height.
         req.minimumTextHeight = 0.008
         try? VNImageRequestHandler(cgImage: img.downscaled(maxSide: maxSide)).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return (req.results ?? []).compactMap { o in
+            guard let best = o.topCandidates(1).first else { return nil }
+            let b = o.boundingBox  // Vision's origin is bottom-left
+            var upright = 0
+            if let q = try? best.boundingBox(for: best.string.startIndex..<best.string.endIndex) {
+                // The direction the text runs, in image terms (y down).
+                let dx = q.topRight.x - q.topLeft.x, dy = -(q.topRight.y - q.topLeft.y)
+                upright = abs(dx) >= abs(dy) ? (dx >= 0 ? 0 : 2) : (dy > 0 ? 3 : 1)
+            }
+            return (best.string, CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height), best.confidence, upright)
+        }
     }
 
     static func yearOf(_ d: PhotoDate) -> Int {
@@ -204,27 +294,37 @@ public enum DateDetector {
 
     /// "'92 11 24", "25 5 '90", "24.11.92", "11/24/1992".
     static func threePart(_ line: String, raw: String, source: Source, dayFirst: Bool) -> [Found] {
-        let pattern = #"(?<![\d:])('?)(\d{1,4})\s*[\s./\-]\s*('?)(\d{1,2})\s*[\s./\-]\s*('?)(\d{1,4})(?![\d:])"#
+        let pattern = #"(?<![\d:\p{L}])('?)(\d{1,4})\s*([\s./\-])\s*('?)(\d{1,2})\s*([\s./\-])\s*('?)(\d{1,4})(?![\d:])"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
         var out: [Found] = []
         for m in re.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
             func g(_ i: Int) -> String { Range(m.range(at: i), in: line).map { String(line[$0]) } ?? "" }
-            guard let a = Int(g(2)), let b = Int(g(4)), let c = Int(g(6)) else { continue }
+            guard let a = Int(g(2)), let b = Int(g(5)), let c = Int(g(8)) else { continue }
+            // Written dates on the back use one separator throughout ("24.11.92"); "P3 12/97" is a print code
+            // and a month. Camera imprints use spaces.
+            if source == .back && (g(3) != g(6) || g(3) == " ") { continue }
             let yearFirst = !g(1).isEmpty || a > 31 || g(2).count == 4
-            let yearLast = !g(5).isEmpty || c > 31 || g(6).count == 4
-            var result: (y: Int, m: Int, d: Int, certain: Bool)?
+            let yearLast = !g(7).isEmpty || c > 31 || g(8).count == 4
+            // Every order the numbers could be in, most likely first; only real dates count. When just one
+            // is a real date ("08/30/04": no month 30) it's certain, otherwise the likeliest is a guess.
+            var orders: [(y: Int, m: Int, d: Int)] = []
             if yearFirst && !yearLast {
-                // Year-month-day (the camera default); year-day-month only if the middle can't be a month.
-                result = b <= 12 ? (a, b, c, true) : (a, c, b, true)
+                orders = [(a, b, c), (a, c, b)]  // year-month-day (the camera default), or year-day-month
             } else if yearLast && !yearFirst {
-                if a > 12 && b <= 12 { result = (c, b, a, true) }
-                else if b > 12 && a <= 12 { result = (c, a, b, true) }
-                else { result = dayFirst ? (c, b, a, false) : (c, a, b, false) }
+                orders = dayFirst ? [(c, b, a), (c, a, b)] : [(c, a, b), (c, b, a)]
+            } else if !yearFirst && !yearLast {
+                // Nothing marks the year (all two-digit): day-month-year, month-day-year or year-month-day.
+                orders = (dayFirst ? [(c, b, a), (c, a, b)] : [(c, a, b), (c, b, a)]) + [(a, b, c)]
             }
-            guard let r = result else { continue }
-            let y = fullYear(r.y)
-            guard valid(y, r.m, r.d) else { continue }
-            out.append(Found(date: .day(year: y, month: r.m, day: r.d), source: source, text: raw, certain: r.certain))
+            var dates: [PhotoDate] = []
+            for o in orders {
+                let y = fullYear(o.y)
+                guard valid(y, o.m, o.d) else { continue }
+                let date = PhotoDate.day(year: y, month: o.m, day: o.d)
+                if !dates.contains(date) { dates.append(date) }
+            }
+            guard let first = dates.first else { continue }
+            out.append(Found(date: first, source: source, text: raw, certain: dates.count == 1))
         }
         return out
     }
@@ -238,7 +338,10 @@ public enum DateDetector {
             guard let nameRange = Range(m.range(at: 1), in: raw), let yearRange = Range(m.range(at: 2), in: raw),
                   let y = Int(raw[yearRange]) else { continue }
             let year = fullYear(y)
-            guard let date = PhotoDate(year: String(year), month: String(raw[nameRange]), day: ""),
+            // Dot-matrix print is often read one letter off ("JUMI", "JUNT"): the nearest month name if it's clear.
+            let name = PhotoDate(year: String(year), month: String(raw[nameRange]), day: "") != nil
+                ? String(raw[nameRange]) : nearestMonth(String(raw[nameRange])).map(String.init) ?? ""
+            guard let date = PhotoDate(year: String(year), month: name, day: ""),
                   case .month = date else {
                 if let date = PhotoDate(year: String(year), month: String(raw[nameRange]), day: ""), case .season = date {
                     out.append(Found(date: date, source: .back, text: raw, certain: true))
@@ -248,6 +351,60 @@ public enum DateDetector {
             out.append(Found(date: date, source: .back, text: raw, certain: true))
         }
         return out
+    }
+
+    /// Month names labs print (German, English, French, Dutch, Italian, Spanish and the Mac's own language).
+    static let monthNames: [(String, Int)] = {
+        var out: [(String, Int)] = []
+        for id in ["de", "en", "fr", "nl", "it", "es", Locale.current.identifier] {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: id)
+            for symbols in [f.monthSymbols ?? [], f.shortMonthSymbols ?? []] {
+                for (i, s) in symbols.enumerated() {
+                    out.append((s.uppercased().folding(options: .diacriticInsensitive, locale: nil)
+                        .trimmingCharacters(in: .punctuationCharacters), i + 1))
+                }
+            }
+        }
+        return out
+    }()
+
+    /// The month whose name is at most one letter away from `word` (4 letters or more), if one is clearly
+    /// closest. Look-alike letters (M/N, I/L/T…) count as half a mistake, so "JUMI" is JUNI rather than JULI.
+    static func nearestMonth(_ word: String) -> Int? {
+        let w = word.uppercased().folding(options: .diacriticInsensitive, locale: nil)
+        guard w.count >= 4 else { return nil }
+        var best: [Int: Double] = [:]
+        for (name, month) in monthNames where name.count >= 4 {
+            let d = editDistance(w, name)
+            if d <= 1 { best[month] = min(best[month] ?? d, d) }
+        }
+        let ranked = best.sorted { $0.value < $1.value }
+        guard let first = ranked.first else { return nil }
+        if ranked.count > 1 && ranked[1].value == first.value { return nil }
+        return first.key
+    }
+
+    static let lookAlike: Set<String> = ["MN", "NH", "IL", "IT", "LT", "I1", "L1", "O0", "UV", "EF", "PR", "CG", "OD", "BE"]
+
+    static func editDistance(_ a: String, _ b: String) -> Double {
+        let a = Array(a), b = Array(b)
+        guard !a.isEmpty, !b.isEmpty else { return Double(max(a.count, b.count)) }
+        func swap(_ x: Character, _ y: Character) -> Double {
+            if x == y { return 0 }
+            return lookAlike.contains(String([x, y])) || lookAlike.contains(String([y, x])) ? 0.5 : 1
+        }
+        var row = (0...b.count).map(Double.init)
+        for i in 1...a.count {
+            var prev = row[0]
+            row[0] = Double(i)
+            for j in 1...b.count {
+                let cur = row[j]
+                row[j] = min(row[j] + 1, row[j - 1] + 1, prev + swap(a[i - 1], b[j - 1]))
+                prev = cur
+            }
+        }
+        return row[b.count]
     }
 
     /// Month and year on a backprint: "06.00", "12/97", "03.04" (taken as month.year), "6/1997".

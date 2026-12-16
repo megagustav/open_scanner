@@ -28,13 +28,38 @@ if args.first == "--streaks" {
     exit(0)
 }
 
+// ospipe --backlines FILE: every line read on a back, plain and with dot-matrix print closed (debugging).
+if args.first == "--backlines", args.count == 2 {
+    let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
+    let ink = DateDetector.backInk(img)
+    for turns in 0..<4 {
+        let turned = ink.rotated(clockwiseQuarterTurns: turns)
+        print(turns, "plain ", DateDetector.recogniseLines(turned, maxSide: 2400).map(\.0))
+        let lengths = (ProcessInfo.processInfo.environment["CLOSE"] ?? "25").split(separator: ",").compactMap { Int($0) }
+        for len in lengths {
+            if let cg = DateDetector.closedVertically(turned, length: len) {
+                print(turns, "closed", len, DateDetector.recogniseLines(try RGBImage(cgImage: cg), maxSide: 2400).map(\.0))
+            }
+        }
+    }
+    exit(0)
+}
+
 // ospipe --imprint FILE: the 7-segment rows read on a front, every way up (debugging).
 if args.first == "--imprint", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
     let (hit, share) = DateDetector.imprintPixels(img)
     print("imprint-coloured share", share)
     for r in SevenSegment.read(mask: hit, width: img.width, height: img.height) { print(r.text, "variants:", r.variants) }
-    print("front:", DateDetector.front(img) as Any)
+    let front = DateDetector.front(img), back = DateDetector.back(img)
+    print("front:", front as Any)
+    print("back:", back as Any)
+    // Crops of what was found, next to the file.
+    for (name, f) in [("front", front), ("back", back)] {
+        guard let f, let crop = DateDetector.crop(of: f, in: img) else { continue }
+        let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[1] + ".\(name).png") as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(d, crop.cgImage(), nil); CGImageDestinationFinalize(d)
+    }
     exit(0)
 }
 

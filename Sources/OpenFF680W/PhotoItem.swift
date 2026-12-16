@@ -34,9 +34,14 @@ final class PhotoItem: Identifiable {
     var dateOverride: PhotoDate?
     /// A date found printed on the photo (and used as `dateOverride`).
     var detectedDate: DateDetector.Found?
+    /// Every date found (front first), each with a close-up of where it is.
+    var dateCandidates: [DateCandidate] = []
     /// The printed date is still being read (in the background, while scanning goes on).
     var readingDate = false
     @ObservationIgnored var dateTask: Task<Void, Never>?
+    /// The writing on the back is still being read (in the background).
+    var readingBack = false
+    @ObservationIgnored var backTask: Task<Void, Never>?
     /// The grid has shown (and faded in) the thumbnail.
     @ObservationIgnored var thumbnailShown = false
     /// False while a detected date had to be guessed and nobody has looked at it.
@@ -76,10 +81,25 @@ final class PhotoItem: Identifiable {
         state = .ready
     }
 
-    /// A date printed on the photo becomes its own date, unless one was set for it meanwhile.
-    func applyDetected(_ found: DateDetector.Found?) {
+    func applyBack(_ result: BackReader.Result) {
+        readingBack = false
+        backResult = result
+        if case let .suggestion(text, alternatives) = result, !backChecked {
+            backText = text
+            backAlternatives = alternatives
+        }
+    }
+
+    /// A date printed on the photo becomes its own date (the front's, when both sides have one),
+    /// unless one was set for it meanwhile.
+    func applyDetected(_ candidates: [DateCandidate]) {
         readingDate = false
-        guard let found, dateOverride == nil else { return }
+        dateCandidates = candidates
+        guard let found = candidates.first?.found, dateOverride == nil else { return }
+        use(found)
+    }
+
+    func use(_ found: DateDetector.Found) {
         detectedDate = found
         dateOverride = found.date
         dateChecked = found.certain
@@ -113,4 +133,11 @@ final class PhotoItem: Identifiable {
         if detectedDate != nil && dateOverride == detectedDate?.date && !dateChecked { f.append("Check date") }
         return f
     }
+}
+
+/// A date read on the photo, with a close-up of where it was read (turned to read the right way up).
+struct DateCandidate: Identifiable {
+    let id = UUID()
+    let found: DateDetector.Found
+    let crop: NSImage?
 }

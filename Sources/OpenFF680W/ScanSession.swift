@@ -219,8 +219,24 @@ final class ScanSession {
     private func readDate(_ item: PhotoItem, _ p: Pipeline.Prepared, options: Pipeline.Options) {
         item.readingDate = true
         item.dateTask = Task {
-            let found = await Task.detached(priority: .utility) { Pipeline.detectDate(p, options: options) }.value
-            item.applyDetected(found)
+            let found = await Task.detached(priority: .utility) { () -> [(DateDetector.Found, CGImage?)] in
+                Pipeline.detectDates(p, options: options).map { f in
+                    let source = f.source == .front ? p.picture : p.back
+                    return (f, source.flatMap { DateDetector.crop(of: f, in: $0) }.map { $0.downscaled(maxSide: 600) })
+                }
+            }.value
+            item.applyDetected(found.map { f, crop in
+                DateCandidate(found: f, crop: crop.map { NSImage(cgImage: $0, size: .zero) })
+            })
+        }
+    }
+
+    /// Reads the writing on the back off to the side, like the date.
+    private func readBack(_ item: PhotoItem, _ back: RGBImage) {
+        item.readingBack = true
+        item.backTask = Task {
+            let result = await Task.detached(priority: .utility) { BackReader.read(back) }.value
+            item.applyBack(result)
         }
     }
 
@@ -297,7 +313,8 @@ final class ScanSession {
             for item in toAdd {
                 guard let prepared = item.prepared else { continue }
                 item.state = .adding
-                await item.dateTask?.value  // a printed date still being read goes in too
+                await item.dateTask?.value  // a printed date or caption still being read goes in too
+                await item.backTask?.value
                 let meta = metadata(for: item)
                 let options = item.settings.pipelineOptions
                 do {

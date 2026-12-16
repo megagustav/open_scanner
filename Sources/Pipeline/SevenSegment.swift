@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Reads camera date imprints: 7-segment digits (usually slanted), with an apostrophe before the year.
@@ -10,6 +11,20 @@ public enum SevenSegment {
         public let exact: Int
         /// The same with one faded digit read as its nearest alternative (a 9 missing a segment reads as 3).
         public var variants: [String] = []
+        /// Where the row is, as a fraction of the image (top-left origin), and the clockwise quarter turns
+        /// that make it read the right way up.
+        public var region = CGRect.zero
+        public var turns = 0
+    }
+
+    /// `r` (fractions of an image turned `turns` × 90° clockwise) in the image before it was turned.
+    public static func unturned(_ r: CGRect, turns: Int) -> CGRect {
+        switch turns % 4 {
+        case 1: CGRect(x: r.minY, y: 1 - r.maxX, width: r.height, height: r.width)
+        case 2: CGRect(x: 1 - r.maxX, y: 1 - r.maxY, width: r.width, height: r.height)
+        case 3: CGRect(x: 1 - r.maxY, y: r.minX, width: r.height, height: r.width)
+        default: r
+        }
     }
 
     /// `mask`: true where the imprint colour is (full resolution).
@@ -27,7 +42,12 @@ public enum SevenSegment {
         var readings: [Reading] = []
         for turns in orientations {
             let (grid, gw, gh) = rotate(small, w, h, turns)
-            readings += readRows(grid, gw, gh)
+            readings += readRows(grid, gw, gh).map { r in
+                var r = r
+                r.region = unturned(r.region, turns: turns)
+                r.turns = turns
+                return r
+            }
         }
         return readings
     }
@@ -127,6 +147,10 @@ public enum SevenSegment {
             }
             if let best {
                 var reading = Reading(text: best.text, digits: row.count, exact: best.exact)
+                let x0 = row.map(\.x0).min()!, x1 = row.map(\.x1).max()!
+                let y0 = row.map(\.y0).min()!, y1 = row.map(\.y1).max()!
+                reading.region = CGRect(x: Double(x0) / Double(w), y: Double(y0) / Double(h),
+                                        width: Double(x1 - x0 + 1) / Double(w), height: Double(y1 - y0 + 1) / Double(h))
                 for o in bestOptions {
                     guard let at = o.index else { continue }
                     for alt in o.alternatives {
