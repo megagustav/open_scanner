@@ -325,6 +325,8 @@ func fixture(_ name: String) throws -> RGBImage {
         let us = parse("DSC_4847.jpg 08/30/04 23:16", .back)
         #expect(us?.date == .day(year: 2004, month: 8, day: 30))
         #expect(us?.certain == true)
+        // A dot-matrix backprint with a negative code before it.
+        #expect(parse("9 +SC- 14.01.04", .back)?.date == .day(year: 2004, month: 1, day: 14))
         // Several orders work: the usual one here (day first), flagged.
         #expect(parse("03/04/05", .back)?.date == .day(year: 2005, month: 4, day: 3))
         #expect(parse("03/04/05", .back)?.certain == false)
@@ -363,9 +365,22 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(striped.date == .day(year: 1992, month: 11, day: 22))
         // A photo without an imprint.
         #expect(DateDetector.front(try fixture("faces_sideways")) == nil)
+        // Pale orange over a zebra blanket and red over orange wood: only clearly redder than what's around.
+        #expect(DateDetector.front(try fixture("imprint_on_zebra_upside_down"))?.date == .day(year: 1989, month: 5, day: 29))
+        #expect(DateDetector.front(try fixture("imprint_on_wood_upside_down"))?.date == .day(year: 1989, month: 5, day: 31))
+        // The apostrophe touches the 9; upside down it's a comma touching the 6 (which way up is right),
+        // even when the picture is upright and the camera was held upside down.
+        let turned = try #require(DateDetector.front(try fixture("imprint_camera_upside_down"), upright: true))
+        #expect(turned.date == .day(year: 1998, month: 3, day: 26))
     }
 
     /// A Kodak dot-matrix backprint, "<3> 03.04" (upside down): month.year, so March 2004, with the order a guess.
+    /// Dots further apart than Kodak's, "B 10.04" upside down: read by the second pass.
+    @Test func readsASparseDotMatrixBackprint() throws {
+        let found = try #require(DateDetector.back(try fixture("back_dot_matrix_sparse")))
+        #expect(found.date == .month(year: 2004, month: 10))
+    }
+
     @Test func readsADotMatrixBackprint() throws {
         let found = try #require(DateDetector.back(try fixture("back_dot_matrix_upside_down")))
         #expect(found.date == .month(year: 2004, month: 3))

@@ -54,11 +54,27 @@ public enum DateDetector {
     /// never upside down.
     public static func front(_ picture: RGBImage, upright: Bool = false) -> Found? {
         let (hit, share) = imprintPixels(picture)
-        guard share > 0.00002 else { return nil }
+        if share > 0.00002,
+           let found = front(SevenSegment.read(mask: hit, width: picture.width, height: picture.height), upright: upright) {
+            return found
+        }
+        // Over red wood, a skin tone or a busy pattern the colour alone doesn't stand out: look for what's
+        // clearly redder than its surroundings instead.
+        let contrast = imprintContrast(picture)
+        return front(SevenSegment.read(mask: contrast, width: picture.width, height: picture.height), upright: upright)
+    }
+
+    static func front(_ readings: [SevenSegment.Reading], upright: Bool) -> Found? {
         // The right way up gives a valid date, ideally with the apostrophe before the year, in the imprint years.
         var best: (found: Found, score: Int)?
-        let turns = upright ? [0, 1, 3] : [0, 1, 2, 3]
-        for reading in SevenSegment.read(mask: hit, width: picture.width, height: picture.height, orientations: turns) {
+        // Every way up: the camera may have been held upside down, so even an upright picture's imprint can be.
+        // A low mark after a group is an apostrophe seen upside down: the other way up is the right one.
+        let flipped = readings.filter(\.upsideDownApostrophe)
+        for reading in readings {
+            if reading.upsideDownApostrophe { continue }
+            let opposite = flipped.contains { f in
+                (f.turns + 2) % 4 == reading.turns && f.region.intersects(reading.region)
+            }
             // As read; or, when that isn't a likely date, with one faded digit taken as its nearest alternative.
             // Regroup only what already looks like an imprint: in groups, and nearly every digit read cleanly.
             let regroup = reading.text.contains(" ") && reading.exact >= reading.digits - 1
@@ -67,8 +83,10 @@ public enum DateDetector {
                 guard let found = parse([text], source: .front) else { continue }
                 let plausible = imprintYears.contains(yearOf(found.date))
                 if k > 0 && (best.map { imprintYears.contains(yearOf($0.found.date)) } ?? false) { break }
-                let score = rank(found) * 10 + (text.contains("'") ? 5 : 0) + reading.exact
+                let score = rank(found) * 10 + (text.contains("'") || opposite ? 5 : 0) + reading.exact
                     + (plausible ? 8 : 0) - (k > 0 ? 3 : 0)
+                    // The picture's way up is the imprint's too, unless something says otherwise.
+                    - (upright && reading.turns == 2 && !opposite ? 4 : 0)
                 if score > best?.score ?? -1 {
                     // Only a clean reading of every digit counts as certain.
                     let clean = found.certain && k == 0 && reading.exact == reading.digits
@@ -150,6 +168,68 @@ public enum DateDetector {
         return RGBImage(width: w, height: h, pixels: out)
     }
 
+    /// Pixels clearly redder than what's around them (within ~4 mm): imprint digits over a reddish background.
+    /// Twice: the second time the surroundings leave out what the first found, so close-set digits don't
+    /// raise their own background.
+    public static func imprintContrast(_ img: RGBImage) -> [Bool] {
+        let w = img.width / 2, h = img.height / 2  // half resolution is plenty
+        var red = [Int32](repeating: 0, count: w * h)
+        var bright = [Bool](repeating: false, count: w * h)
+        img.pixels.withUnsafeBufferPointer { px in
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = ((2 * y) * img.width + 2 * x) * 4
+                    let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
+                    red[y * w + x] = Int32(r - max(g, b))
+                    bright[y * w + x] = r >= 120 && inBorder(x, y, w, h)  // (half resolution)
+                }
+            }
+        }
+        let radius = 24
+        var found = [Bool](repeating: false, count: w * h)
+        for _ in 0..<2 {
+            // Integral images of the background's redness and how many pixels it has.
+            var sum = [Int64](repeating: 0, count: (w + 1) * (h + 1)), count = [Int32](repeating: 0, count: (w + 1) * (h + 1))
+            for y in 0..<h {
+                var rs: Int64 = 0, rc: Int32 = 0
+                for x in 0..<w where true {
+                    if !found[y * w + x] { rs += Int64(red[y * w + x]); rc += 1 }
+                    let o = (y + 1) * (w + 1) + x + 1
+                    sum[o] = sum[o - w - 1] + rs
+                    count[o] = count[o - w - 1] + rc
+                }
+            }
+            var next = [Bool](repeating: false, count: w * h)
+            for y in 0..<h {
+                let y0 = max(0, y - radius), y1 = min(h, y + radius + 1)
+                for x in 0..<w where bright[y * w + x] {
+                    let x0 = max(0, x - radius), x1 = min(w, x + radius + 1)
+                    let a = y1 * (w + 1) + x1, b = y0 * (w + 1) + x1, c = y1 * (w + 1) + x0, d = y0 * (w + 1) + x0
+                    let n = count[a] - count[b] - count[c] + count[d]
+                    guard n > 0 else { continue }
+                    let mean = Double(sum[a] - sum[b] - sum[c] + sum[d]) / Double(n)
+                    let v = Double(red[y * w + x])
+                    next[y * w + x] = v >= 50 && v - mean >= 25
+                }
+            }
+            found = next
+        }
+        var hit = [Bool](repeating: false, count: img.width * img.height)
+        for y in 0..<(h * 2) {
+            for x in 0..<(w * 2) where found[(y / 2) * w + x / 2] { hit[y * img.width + x] = true }
+        }
+        return hit
+    }
+
+    /// Cameras print the date near a corner of the frame: the edges, not the middle of the picture
+    /// (where red sweaters and faces are).
+    static func inBorder(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> Bool {
+        // Only a whole photo has a middle to skip (a crop around an imprint is all imprint).
+        guard min(w, h) >= 600 else { return true }  // (at half resolution: 1200 px, 5 cm at 600 dpi)
+        let dx = Double(min(x, w - 1 - x)) / Double(w), dy = Double(min(y, h - 1 - y)) / Double(h)
+        return (dx < 0.45 && dy < 0.25) || (dx < 0.25 && dy < 0.45)
+    }
+
     /// Where the imprint colour is (dim LED red to bright orange).
     public static func imprintPixels(_ img: RGBImage) -> ([Bool], Double) {
         var hit = [Bool](repeating: false, count: img.width * img.height)
@@ -162,7 +242,9 @@ public enum DateDetector {
                 let orange = r >= 170 && b * 100 <= r * 35 && g * 100 >= r * 30 && g * 100 <= r * 75
                 let pale = r >= 150 && r - max(g, b) >= 30   // faded, or on a light wall
                 let blended = r >= 100 && r - max(g, b) >= 40  // red over something light (a sweater, a stripe)
-                if red || orange || pale || blended { hit[p] = true; ink += 1 }
+                if (red || orange || pale || blended) && inBorder(p % img.width / 2, p / img.width / 2, img.width / 2, img.height / 2) {
+                    hit[p] = true; ink += 1
+                }
             }
         }
         return (hit, Double(ink) / Double(img.width * img.height))
@@ -171,15 +253,20 @@ public enum DateDetector {
     /// Printed or written dates on the back, in each orientation.
     public static func back(_ back: RGBImage) -> Found? {
         let ink = backInk(back)
-        // Read every way up; a date read more than once wins over a one-off misreading.
+        // Printers space their dots differently (Kodak minilabs ~1 mm, others ~0.5 mm): close for both first,
+        // and only when that finds nothing, for the spacings in between and beyond.
+        return read(ink, closing: [13, 25]) ?? read(ink, closing: [9, 17], plain: false)
+    }
+
+    /// The back's date, read every way up, as printed and with dot-matrix print joined into strokes.
+    static func read(_ ink: RGBImage, closing lengths: [Int], plain: Bool = true) -> Found? {
+        // A date read more than once wins over a one-off misreading.
         var all: [(found: Found, confidence: Float)] = []
         for turns in 0..<4 {
             let turned = ink.rotated(clockwiseQuarterTurns: turns)
-            // As printed, and with dot-matrix print joined into strokes (the closing runs down the turned image,
-            // so across the four turns it covers both directions).
-            var images = [turned]
-            // Printers space their dots differently (Kodak minilabs ~1 mm, others ~0.5 mm): close for both.
-            for length in [13, 25] {
+            // The closing runs down the turned image, so across the four turns it covers both directions.
+            var images = plain ? [turned] : []
+            for length in lengths {
                 if let cg = closedVertically(turned, length: length), let closed = try? RGBImage(cgImage: cg) { images.append(closed) }
             }
             for (line, box, confidence, upright) in images.flatMap({ recogniseLines($0, maxSide: 2400) }) {

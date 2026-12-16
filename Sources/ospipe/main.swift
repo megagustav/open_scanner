@@ -60,7 +60,18 @@ if args.first == "--imprint", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
     let (hit, share) = DateDetector.imprintPixels(img)
     print("imprint-coloured share", share)
-    for r in SevenSegment.read(mask: hit, width: img.width, height: img.height) { print(r.text, "variants:", r.variants) }
+    for r in SevenSegment.read(mask: hit, width: img.width, height: img.height) { print(r.turns, r.text, r.upsideDownApostrophe ? "LOW MARK" : "", "exact", r.exact, "of", r.digits, "variants:", r.variants) }
+    let contrastMask = DateDetector.imprintContrast(img)
+    if ProcessInfo.processInfo.environment["MASK"] != nil {
+        var px = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        for i in 0..<(img.width * img.height) { let v: UInt8 = contrastMask[i] ? 255 : (hit[i] ? 90 : 0); px[i*4] = v; px[i*4+1] = v; px[i*4+2] = v; px[i*4+3] = 255 }
+        let m = RGBImage(width: img.width, height: img.height, pixels: px)
+        let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[1] + ".mask.png") as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(d, m.cgImage(), nil); CGImageDestinationFinalize(d)
+    }
+    for r in SevenSegment.read(mask: contrastMask, width: img.width, height: img.height) {
+        print("contrast", r.turns, r.text, r.upsideDownApostrophe ? "LOW MARK" : "", "exact", r.exact, "of", r.digits)
+    }
     let front = DateDetector.front(img), back = DateDetector.back(img)
     print("front:", front as Any)
     print("back:", back as Any)

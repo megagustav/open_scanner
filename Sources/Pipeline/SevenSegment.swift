@@ -15,6 +15,8 @@ public enum SevenSegment {
         /// that make it read the right way up.
         public var region = CGRect.zero
         public var turns = 0
+        /// A small mark low down just after a digit: the apostrophe of an imprint read upside down.
+        public var upsideDownApostrophe = false
     }
 
     /// `r` (fractions of an image turned `turns` × 90° clockwise) in the image before it was turned.
@@ -107,12 +109,41 @@ public enum SevenSegment {
         }
 
         var out: [Reading] = []
-        for row in rows where row.count >= 4 && row.count <= 10 {
+        for var row in rows where row.count >= 4 && row.count <= 10 {
             // The digits are usually slanted: use the slant that makes the most of them clean digits.
             var best: (text: String, exact: Int, score: Double)?
             var bestOptions: [(index: String.Index?, alternatives: [Int])] = []
+            var lowMark = false
             let wide = row.filter { $0.width * 10 >= $0.height * 4 }.map(\.width).sorted()
             let cell = wide.isEmpty ? row[0].height * 6 / 10 : wide[wide.count / 2]
+            // An apostrophe printed close to its digit joins it: a digit clearly wider than the others with only a
+            // small mark high up on its left is the apostrophe and the digit. The same mark low on the right is
+            // an apostrophe seen upside down.
+            var tickBefore = [Bool](repeating: false, count: row.count)
+            for (i, d) in row.enumerated() where d.width * 100 > cell * 115 {
+                func lit(_ xs: ClosedRange<Int>) -> [Int] {
+                    xs.flatMap { x in (d.y0...d.y1).filter { g[$0 * w + x] } }
+                }
+                // Without the extra strip, a clean digit (at some slant): the strip held a mark.
+                func cleanWithout(_ b: Box) -> Bool {
+                    (0...7).contains { decode(g, w, b, slant: Double($0) * 0.05, cell: cell)?.1 == 0 }
+                }
+                let extra = d.width - cell
+                let left = lit(d.x0...(d.x0 + extra - 1)), right = lit((d.x1 - extra + 1)...d.x1)
+                // Which side holds the mark: the strip that's mostly high up (an apostrophe, left) or mostly low
+                // down (one seen upside down, right).
+                let mid = Double(d.y0) + Double(d.height) * 0.5
+                let highShare = left.isEmpty ? 0 : Double(left.filter { Double($0) < mid }.count) / Double(left.count)
+                let lowShare = right.isEmpty ? 0 : Double(right.filter { Double($0) > mid }.count) / Double(right.count)
+                var narrower = d
+                if highShare >= lowShare, highShare > 0.6 {
+                    narrower.x0 += extra
+                    if cleanWithout(narrower) { tickBefore[i] = true; row[i] = narrower }
+                } else if lowShare > 0.6 {
+                    narrower.x1 -= extra
+                    if cleanWithout(narrower) { lowMark = true; row[i] = narrower }
+                }
+            }
             for step in 0...7 {
                 let slant = Double(step) * 0.05
                 var text = "", exact = 0, score = 0.0
@@ -132,7 +163,7 @@ public enum SevenSegment {
                     if marks.contains(where: { m in
                         m.height * 2 < d.height && m.x0 >= before && m.x1 <= d.x0 + d.width / 4 && Double(m.y1) < Double(d.y0) + Double(d.height) * 0.45
                             && m.y0 >= d.y0 - d.height / 4
-                    }) { text += "'" }
+                    }) || tickBefore[i] { text += "'" }
                     guard let (digit, distance) = decode(g, w, d, slant: slant, cell: cell) else { text += "?"; continue }
                     let at = text.endIndex
                     text += String(digit)
@@ -142,11 +173,20 @@ public enum SevenSegment {
                 }
                 if score > best?.score ?? -1 {
                     best = (text, exact, score)
+                    lowMark = lowMark || row.indices.contains { i in
+                        let d = row[i]
+                        let next = i + 1 < row.count ? row[i + 1].x0 : d.x1 + d.height
+                        return marks.contains { m in
+                            m.height * 2 < d.height && m.x0 >= d.x1 - d.width / 4 && m.x1 <= next
+                                && Double(m.y0) > Double(d.y0) + Double(d.height) * 0.55 && m.y1 <= d.y1 + d.height / 4
+                        }
+                    }
                     bestOptions = options
                 }
             }
             if let best {
                 var reading = Reading(text: best.text, digits: row.count, exact: best.exact)
+                reading.upsideDownApostrophe = lowMark && !best.text.contains("'")
                 let x0 = row.map(\.x0).min()!, x1 = row.map(\.x1).max()!
                 let y0 = row.map(\.y0).min()!, y1 = row.map(\.y1).max()!
                 reading.region = CGRect(x: Double(x0) / Double(w), y: Double(y0) / Double(h),
