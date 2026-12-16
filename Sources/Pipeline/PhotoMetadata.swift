@@ -122,10 +122,50 @@ public enum PhotoDate: Sendable, Equatable {
     }
 
     /// EXIF format, "YYYY:MM:DD HH:MM:SS", read by Photos as local time.
-    public func exifString(scanDate: Date = Date()) -> String {
-        let c = filled(scanDate: scanDate)
+    /// A known `time` replaces 12:00 (ignored when the date is unknown: then it's the scan time).
+    public func exifString(scanDate: Date = Date(), time: PhotoTime? = nil) -> String {
+        var c = filled(scanDate: scanDate)
+        if let time, self != .unknown { c.hour = time.hour; c.minute = time.minute; c.second = 0 }
         return String(format: "%04d:%02d:%02d %02d:%02d:%02d", c.year!, c.month!, c.day!, c.hour ?? 12, c.minute ?? 0, c.second ?? 0)
     }
+}
+
+/// Time of day a photo was taken, if known (from the photo's own date stamp, for example).
+public struct PhotoTime: Sendable, Equatable {
+    public let hour: Int
+    public let minute: Int
+
+    public init?(hour: Int, minute: Int = 0) {
+        guard (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+        self.hour = hour
+        self.minute = minute
+    }
+
+    /// Parses "14:30", "14.30", "1430", "14", "9", and "2 pm" / "2:30pm". Empty text is nil.
+    public init?(_ text: String) {
+        var t = text.lowercased().replacingOccurrences(of: " ", with: "")
+        guard !t.isEmpty else { return nil }
+        var pm: Bool?
+        if t.hasSuffix("pm") { pm = true; t.removeLast(2) } else if t.hasSuffix("am") { pm = false; t.removeLast(2) }
+        if t.hasSuffix("h") || t.hasSuffix("uhr") { t = String(t.prefix { $0.isNumber || $0 == ":" || $0 == "." }) }
+        let parts = t.split(whereSeparator: { $0 == ":" || $0 == "." }).map(String.init)
+        var h: Int?, m = 0
+        switch parts.count {
+        case 1 where parts[0].count <= 2: h = Int(parts[0])
+        case 1 where parts[0].count == 4: h = Int(parts[0].prefix(2)); m = Int(parts[0].suffix(2)) ?? -1
+        case 2 where parts[1].count == 2: h = Int(parts[0]); m = Int(parts[1]) ?? -1
+        default: return nil
+        }
+        guard var hour = h else { return nil }
+        if let pm {
+            guard (1...12).contains(hour) else { return nil }
+            hour = pm ? (hour % 12) + 12 : hour % 12
+        }
+        self.init(hour: hour, minute: m)
+    }
+
+    /// "14:30"
+    public var text: String { String(format: "%02d:%02d", hour, minute) }
 }
 
 /// Text that goes into the file for Photos to pick up on import
@@ -135,9 +175,12 @@ public struct PhotoMetadata: Sendable, Equatable {
     public var caption: String
     public var keywords: [String]
     public var title: String?
+    /// Used with any known date; without one the scan time is written anyway.
+    public var time: PhotoTime?
 
-    public init(date: PhotoDate = .unknown, caption: String = "", keywords: [String] = [], title: String? = nil) {
+    public init(date: PhotoDate = .unknown, time: PhotoTime? = nil, caption: String = "", keywords: [String] = [], title: String? = nil) {
         self.date = date
+        self.time = time
         self.caption = caption
         self.keywords = keywords
         self.title = title
@@ -154,7 +197,7 @@ public struct PhotoMetadata: Sendable, Equatable {
         var iptc: [CFString: Any] = [kCGImagePropertyIPTCKeywords: allKeywords]
         if !caption.isEmpty { iptc[kCGImagePropertyIPTCCaptionAbstract] = caption }
         if let title, !title.isEmpty { iptc[kCGImagePropertyIPTCObjectName] = title }
-        let exifDate = date.exifString(scanDate: scanDate)
+        let exifDate = date.exifString(scanDate: scanDate, time: time)
         var tiff: [CFString: Any] = [kCGImagePropertyTIFFSoftware: "open_scanner"]
         if !caption.isEmpty { tiff[kCGImagePropertyTIFFImageDescription] = caption }
         return [

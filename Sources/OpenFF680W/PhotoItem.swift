@@ -32,6 +32,12 @@ final class PhotoItem: Identifiable {
     var backChecked = false
     /// Date for this photo only; nil means "use the batch date".
     var dateOverride: PhotoDate?
+    /// Time for this photo; only used together with `dateOverride`.
+    var timeOverride: PhotoTime?
+    /// Caption for this photo instead of the batch caption; nil means "use the batch caption".
+    var captionOverride: String?
+    /// Keywords for this photo on top of the batch keywords.
+    var extraKeywords: [String] = []
     /// Also add the back to Photos, as its own photo next to the front.
     var importBack = false
 

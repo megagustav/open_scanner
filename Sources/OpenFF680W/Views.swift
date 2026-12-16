@@ -10,7 +10,7 @@ struct ContentView: View {
     var body: some View {
         HSplitView {
             BatchPanel(session: session, readBacks: $readBacks)
-                .frame(minWidth: 240, idealWidth: 260, maxWidth: 320, maxHeight: .infinity)
+                .frame(minWidth: 280, maxWidth: 280, maxHeight: .infinity)
             PhotoGrid(session: session)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .textBackgroundColor))
@@ -93,13 +93,9 @@ struct BatchPanel: View {
     var body: some View {
         Form {
             Section("Date") {
-                HStack {
-                    TextField("Year", text: $session.year, prompt: Text("Year")).frame(width: 64)
-                    TextField("Month", text: $session.month, prompt: Text("Month")).frame(width: 52)
-                    TextField("Day", text: $session.day, prompt: Text("Day")).frame(width: 44)
-                }
-                .labelsHidden()
-                Text(dateNote).font(.caption).foregroundStyle(session.batchDate == nil ? .red : .secondary)
+                DateFields(year: $session.year, month: $session.month, day: $session.day, time: $session.time)
+                let note = dateNote(date: session.batchDate, timeText: session.time)
+                Text(note.text).font(.caption).foregroundStyle(note.isError ? .red : .secondary)
             }
             Section("Description") {
                 TextField("Caption for every photo", text: $session.caption, prompt: Text("Caption for every photo"), axis: .vertical)
@@ -120,20 +116,7 @@ struct BatchPanel: View {
             NSApp.keyWindow?.makeFirstResponder(nil)
         }
     }
-
-    private var dateNote: String {
-        switch session.batchDate {
-        case nil: "Enter a year; a month or season (\"7\", \"Dec\", \"Sommer\"); and a day if you know it."
-        case .unknown?: "No date: photos are flagged for review."
-        case .year(let y)?: "Saved as 1 July \(y), marked approximate."
-        case let .month(y, m)?: "Saved as 15 \(monthName(m)) \(y), marked approximate."
-        case let .season(y, season)?: "\(season.rawValue.capitalized) \(y): saved as 15 \(monthName(season.middleMonth)) \(y), marked approximate."
-        case let .day(y, m, d)?: "\(d) \(monthName(m)) \(y)"
-        }
-    }
 }
-
-func monthName(_ m: Int) -> String { DateFormatter().monthSymbols[max(0, min(11, m - 1))] }
 
 // MARK: Grid
 
@@ -141,6 +124,13 @@ struct PhotoGrid: View {
     @Bindable var session: ScanSession
     @AppStorage("thumbnailSize") private var size = ThumbnailSizeSlider.standard
     @State private var pinchStart: Double?
+    /// Cell frames in the grid, for drag selection.
+    @State private var frames: [PhotoItem.ID: CGRect] = [:]
+    @State private var dragRect: CGRect?
+    @State private var selectionBeforeDrag: Set<PhotoItem.ID> = []
+    @FocusState private var gridFocused: Bool
+    @State private var quickLookURL: URL?
+    @State private var quickLookURLs: [URL] = []
 
     var body: some View {
         if session.items.isEmpty {
@@ -153,9 +143,24 @@ struct PhotoGrid: View {
                         PhotoCell(item: item, flags: item.flags(batchDate: session.batchDate ?? .unknown),
                                   selected: session.selection.contains(item.id), size: size)
                             .onTapGesture { select(item) }
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("grid")) } action: { frames[item.id] = $0 }
                     }
                 }
                 .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .contentShape(Rectangle())
+                .onTapGesture { session.selection = []; session.selectionAnchor = nil; gridFocused = true }
+                .simultaneousGesture(dragSelection)
+                .overlay(alignment: .topLeading) {
+                    if let r = dragRect {
+                        Rectangle().fill(Color.accentColor.opacity(0.15))
+                            .overlay(Rectangle().stroke(Color.accentColor.opacity(0.8), lineWidth: 1))
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .coordinateSpace(.named("grid"))
             }
             .gesture(MagnifyGesture()
                 .onChanged { g in
@@ -164,6 +169,14 @@ struct PhotoGrid: View {
                     size = min(ThumbnailSizeSlider.range.upperBound, max(ThumbnailSizeSlider.range.lowerBound, start * g.magnification))
                 }
                 .onEnded { _ in pinchStart = nil })
+            .focusable()
+            .focusEffectDisabled()
+            .focused($gridFocused)
+            .onKeyPress(.space) {
+                quickLook()
+                return .handled
+            }
+            .quickLookPreview($quickLookURL, in: quickLookURLs)
             .onDeleteCommand { session.remove(session.selection) }
             .contextMenu {
                 if session.items.contains(where: { $0.state == .added }) {
@@ -173,12 +186,52 @@ struct PhotoGrid: View {
         }
     }
 
+    /// Click: select one. ⌘-click: add or remove one. ⇧-click: select everything from the last click to here.
+    /// Space: Quick Look of the selected photos (arrow keys step through them).
+    private func quickLook() {
+        let chosen = session.selectedItems.filter { $0.prepared != nil }
+        guard !chosen.isEmpty else { return }
+        Task {
+            var urls: [URL] = []
+            for item in chosen { if let u = await item.previewFile(back: false) { urls.append(u) } }
+            quickLookURLs = urls
+            quickLookURL = urls.first
+        }
+    }
+
     private func select(_ item: PhotoItem) {
-        if NSEvent.modifierFlags.contains(.command) {
+        gridFocused = true
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift), let anchor = session.selectionAnchor,
+           let a = session.items.firstIndex(where: { $0.id == anchor }),
+           let b = session.items.firstIndex(where: { $0.id == item.id }) {
+            let range = Set(session.items[min(a, b)...max(a, b)].map(\.id))
+            session.selection = flags.contains(.command) ? session.selection.union(range) : range
+            return
+        }
+        if flags.contains(.command) {
             if session.selection.contains(item.id) { session.selection.remove(item.id) } else { session.selection.insert(item.id) }
         } else {
             session.selection = [item.id]
         }
+        session.selectionAnchor = item.id
+    }
+
+    /// Drag a rectangle to select the photos it touches (with ⌘ or ⇧: add to the selection).
+    private var dragSelection: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named("grid"))
+            .onChanged { g in
+                if dragRect == nil {
+                    let flags = NSEvent.modifierFlags
+                    selectionBeforeDrag = flags.contains(.command) || flags.contains(.shift) ? session.selection : []
+                }
+                let r = CGRect(x: min(g.startLocation.x, g.location.x), y: min(g.startLocation.y, g.location.y),
+                               width: abs(g.location.x - g.startLocation.x), height: abs(g.location.y - g.startLocation.y))
+                dragRect = r
+                let hit = Set(frames.filter { $0.value.intersects(r) }.map(\.key))
+                session.selection = selectionBeforeDrag.union(hit)
+            }
+            .onEnded { _ in dragRect = nil }
     }
 }
 
@@ -237,11 +290,7 @@ struct Inspector: View {
         } else if let item = session.selectedItems.first, session.selectedItems.count == 1 {
             ItemInspector(session: session, item: item)
         } else if session.selectedItems.count > 1 {
-            VStack(spacing: 12) {
-                Text("\(session.selectedItems.count) photos selected").foregroundStyle(.secondary)
-                Button("Remove", role: .destructive) { session.remove(session.selection) }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            MultiInspector(session: session, items: session.selectedItems)
         } else {
             Text("Select a photo to review it.").foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -255,6 +304,7 @@ struct ItemInspector: View {
     @State private var year = ""
     @State private var month = ""
     @State private var day = ""
+    @State private var time = ""
     @State private var quickLookURL: URL?
 
     private func quickLook(back: Bool) {
@@ -339,17 +389,30 @@ struct ItemInspector: View {
                     get: { item.dateOverride == nil },
                     set: { useBatch in
                         item.dateOverride = useBatch ? nil : (session.batchDate ?? .unknown)
+                        item.timeOverride = useBatch ? nil : session.batchTime
                         loadDateFields()
                     }))
                 if item.dateOverride != nil {
-                    HStack {
-                        TextField("Year", text: $year, prompt: Text("Year")).frame(width: 64)
-                        TextField("Month", text: $month, prompt: Text("Month")).frame(width: 52)
-                        TextField("Day", text: $day, prompt: Text("Day")).frame(width: 44)
-                    }
-                    .labelsHidden()
-                    .onChange(of: [year, month, day]) { saveDateFields() }
+                    DateFields(year: $year, month: $month, day: $day, time: $time)
+                        .onChange(of: [year, month, day, time]) { saveDateFields() }
+                    let note = dateNote(date: PhotoDate(year: year, month: month, day: day), timeText: time)
+                    Text(note.text).font(.caption).foregroundStyle(note.isError ? .red : .secondary)
                 }
+            }
+
+            Section("Caption and keywords for this photo") {
+                TextField("Caption", text: Binding(
+                    get: { item.captionOverride ?? "" },
+                    set: { item.captionOverride = $0.isEmpty ? nil : $0 }),
+                          prompt: Text(session.caption.isEmpty ? "Caption (batch has none)" : "Batch: \(session.caption)"), axis: .vertical)
+                    .lineLimit(1...4).labelsHidden()
+                TextField("Keywords", text: Binding(
+                    get: { item.extraKeywords.joined(separator: ", ") },
+                    set: { item.extraKeywords = ScanSession.keywordList($0) }),
+                          prompt: Text("Extra keywords, separated by commas"))
+                    .labelsHidden()
+                Text("Empty caption: the batch caption is used. Batch keywords are always added.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Will be saved with") {
@@ -368,17 +431,13 @@ struct ItemInspector: View {
     }
 
     private func loadDateFields() {
-        switch item.dateOverride {
-        case let .day(y, m, d)?: (year, month, day) = (String(y), String(m), String(d))
-        case let .month(y, m)?: (year, month, day) = (String(y), String(m), "")
-        case let .season(y, s)?: (year, month, day) = (String(y), s.rawValue.capitalized, "")
-        case let .year(y)?: (year, month, day) = (String(y), "", "")
-        default: (year, month, day) = ("", "", "")
-        }
+        (year, month, day) = dateFieldTexts(item.dateOverride)
+        time = item.timeOverride?.text ?? ""
     }
 
     private func saveDateFields() {
         if let d = PhotoDate(year: year, month: month, day: day) { item.dateOverride = d }
+        item.timeOverride = PhotoTime(time)
     }
 }
 

@@ -163,6 +163,25 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(PhotoDate(year: "x", month: "", day: "") == nil)
     }
 
+    @Test func parsesTimes() {
+        #expect(PhotoTime("14:30") == PhotoTime(hour: 14, minute: 30))
+        #expect(PhotoTime("14.30") == PhotoTime(hour: 14, minute: 30))
+        #expect(PhotoTime("1430") == PhotoTime(hour: 14, minute: 30))
+        #expect(PhotoTime("9") == PhotoTime(hour: 9))
+        #expect(PhotoTime("2 pm") == PhotoTime(hour: 14))
+        #expect(PhotoTime("12am") == PhotoTime(hour: 0))
+        #expect(PhotoTime("14 Uhr") == PhotoTime(hour: 14))
+        #expect(PhotoTime("25:00") == nil)
+        #expect(PhotoTime("") == nil)
+        #expect(PhotoTime("noon") == nil)
+    }
+
+    @Test func timeReplacesNoon() {
+        let t = PhotoTime(hour: 18, minute: 5)
+        #expect(PhotoDate.day(year: 1998, month: 7, day: 20).exifString(time: t) == "1998:07:20 18:05:00")
+        #expect(PhotoDate.month(year: 1998, month: 7).exifString(time: t) == "1998:07:15 18:05:00")
+    }
+
     @Test func seasonsUseTheMiddleMonth() {
         #expect(PhotoDate.season(year: 1999, .summer).exifString() == "1999:07:15 12:00:00")
         #expect(PhotoDate.season(year: 1999, .winter).exifString() == "1999:01:15 12:00:00")

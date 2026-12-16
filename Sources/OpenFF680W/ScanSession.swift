@@ -19,6 +19,7 @@ final class ScanSession {
     var year = ""
     var month = ""
     var day = ""
+    var time = ""
     var caption = ""
     var keywords = ""
 
@@ -53,8 +54,23 @@ final class ScanSession {
 
     /// nil when the fields don't make a valid date.
     var batchDate: PhotoDate? { PhotoDate(year: year, month: month, day: day) }
+    /// The batch time, if one was typed and it is valid.
+    var batchTime: PhotoTime? { PhotoTime(time) }
+    /// False when something was typed in the time field that isn't a time.
+    var batchTimeValid: Bool { time.trimmingCharacters(in: .whitespaces).isEmpty || batchTime != nil }
 
     var selectedItems: [PhotoItem] { items.filter { selection.contains($0.id) } }
+    /// Where a shift-click range starts.
+    var selectionAnchor: PhotoItem.ID?
+
+    func rotate(_ ids: Set<PhotoItem.ID>, clockwiseQuarterTurns turns: Int) {
+        for item in items where ids.contains(item.id) && item.state == .ready { item.rotate(clockwiseQuarterTurns: turns) }
+    }
+
+    /// Splits "a, b,c" into keywords.
+    static func keywordList(_ text: String) -> [String] {
+        text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
     var readyItems: [PhotoItem] { items.filter { $0.state == .ready } }
     /// Photos that "Add to Photos" will create: each ready photo, plus its back where "Import back" is on.
     var photosToAdd: Int { readyItems.reduce(0) { $0 + 1 + ($1.importBack && $1.backThumbnail != nil ? 1 : 0) } }
@@ -196,15 +212,18 @@ final class ScanSession {
 
     func metadata(for item: PhotoItem) -> PhotoMetadata {
         let date = item.dateOverride ?? batchDate ?? .unknown
-        let text = [caption, item.backText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let when = item.dateOverride != nil ? item.timeOverride : batchTime
+        let text = [item.captionOverride ?? caption, item.backText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let extra = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return PhotoMetadata(date: date, caption: text.joined(separator: " — "), keywords: extra + [item.scanBatch])
+        return PhotoMetadata(date: date, time: when, caption: text.joined(separator: " — "),
+                             keywords: extra + item.extraKeywords + [item.scanBatch])
     }
 
     func addToPhotos() {
         let toAdd = readyItems
         guard !toAdd.isEmpty, !isAdding else { return }
         guard batchDate != nil else { error = "The batch date isn't valid. Use year, year + month, or a full date."; return }
+        guard batchTimeValid else { error = "The batch time isn't valid. Use for example 14:30, or leave it empty."; return }
         isAdding = true
         error = nil
         Task {
