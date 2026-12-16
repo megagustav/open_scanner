@@ -111,6 +111,9 @@ struct ItemInspector: View {
                 if !item.dateCandidates.isEmpty {
                     DateCandidates(item: item) { loadDateFields() }
                 }
+                if let usual = item.seriesYear, item.dateOverride == item.detectedDate?.date {
+                    NoteText("Most of the other photos in this scan are from \(String(usual)).")
+                }
                 if item.dateOverride != nil || item.settings.detectDates {
                     DateFields(year: $year, month: $month, day: $day, time: $time)
                         .onChange(of: [year, month, day, time]) { saveDateFields() }

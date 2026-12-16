@@ -67,6 +67,7 @@ struct Delegate : IESScannerDelegate {
     sc_status result = SC_OK;
     ESErrorCode detail = kESErrorNoError;
     int sideCount = 0;
+    int started = 0;  // sides the scanner has started sending
     sc_image_callback callback = nullptr;
     void* context = nullptr;
 
@@ -92,6 +93,16 @@ struct Delegate : IESScannerDelegate {
         out.length = buf.GetLength();
         if (callback) callback(context, &out);
     }
+    // The scanner starts sending a side: on the first side of a photo, say a photo is coming.
+    void CALLBACK ScannerWillScanToScannedImage(IESScanner*, IESScannedImage*) override {
+        int n = started++;
+        if (n % 2 != 0 || !callback) return;  // duplex: two sides per photo
+        sc_image out = {};
+        out.sheet = n / 2;
+        out.jpeg = nullptr;
+        out.length = 0;
+        callback(context, &out);
+    }
     void CALLBACK ScannerDidCompleteScanningWithError(IESScanner*, ESErrorCode err) override { finish(statusFor(err), err); }
     void CALLBACK ScannerDidInterruptScanningWithError(IESScanner*, ESErrorCode err) override { finish(statusFor(err), err); }
     void CALLBACK ScannerDidCancelScanning(IESScanner*) override { finish(SC_CANCELLED, kESErrorNoError); }
@@ -101,7 +112,6 @@ struct Delegate : IESScannerDelegate {
     // Not used by open_scanner.
     void CALLBACK ScannerWillBeginContinuousScanning(IESScanner*) override {}
     void CALLBACK ScannerDidEndContinuousScanning(IESScanner*) override {}
-    void CALLBACK ScannerWillScanToScannedImage(IESScanner*, IESScannedImage*) override {}
     void CALLBACK ScannerWillCancelScanning(IESScanner*) override {}
     void CALLBACK ScannerWillWarmUp(IESScanner*) override {}
     void CALLBACK ScannerDidWarmUp(IESScanner*) override {}
@@ -236,6 +246,7 @@ sc_status sc_scan(sc_scanner* s, const sc_settings* settings, sc_image_callback 
         d.result = SC_OK;
         d.detail = kESErrorNoError;
         d.sideCount = 0;
+        d.started = 0;
         d.callback = callback;
         d.context = context;
     }

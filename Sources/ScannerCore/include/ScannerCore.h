@@ -43,7 +43,8 @@ typedef struct {
     int high_speed;       // 1 = the scanner's high-speed mode
 } sc_settings;
 
-// Called on a background thread for each side as it arrives.
+// Called on a background thread for each side as it arrives. Also called, with jpeg NULL and length 0,
+// when the scanner starts sending a photo's first side (the photo is being pulled in).
 typedef void (*sc_image_callback)(void* context, const sc_image* image);
 
 // Folder that contains Resources/Models/ModelInfo.json. Call once before sc_open.

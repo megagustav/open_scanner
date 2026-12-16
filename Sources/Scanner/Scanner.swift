@@ -74,20 +74,26 @@ public final class FastFotoScanner: @unchecked Sendable {
 
     /// Scans everything in the feeder. Blocks until done.
     /// `onSide` is called on a background thread for each side as it arrives.
+    /// `onStart` is called with the photo's number as the scanner starts pulling it in, `onSide` as each side arrives.
     public func scan(jpegQuality: Int = 100, duplex: Bool = true, skewCorrection: Bool = true, highSpeed: Bool = false,
-                     onSide: @escaping (ScannedSide) -> Void) throws {
-        final class Box { let fn: (ScannedSide) -> Void; init(_ fn: @escaping (ScannedSide) -> Void) { self.fn = fn } }
-        let box = Box(onSide)
+                     onStart: @escaping (Int) -> Void = { _ in }, onSide: @escaping (ScannedSide) -> Void) throws {
+        final class Box {
+            let start: (Int) -> Void, side: (ScannedSide) -> Void
+            init(_ start: @escaping (Int) -> Void, _ side: @escaping (ScannedSide) -> Void) { self.start = start; self.side = side }
+        }
+        let box = Box(onStart, onSide)
         var settings = sc_settings(jpeg_quality: Int32(jpegQuality), duplex: duplex ? 1 : 0, skew_correction: skewCorrection ? 1 : 0,
                                    high_speed: highSpeed ? 1 : 0)
         let ctx = Unmanaged.passRetained(box).toOpaque()
         defer { Unmanaged<Box>.fromOpaque(ctx).release() }
         let status = sc_scan(handle, &settings, { ctx, img in
             guard let ctx, let img = img?.pointee else { return }
+            let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
+            guard let jpeg = img.jpeg, img.length > 0 else { return box.start(Int(img.sheet)) }
             let side = ScannedSide(sheet: Int(img.sheet), isBack: img.is_back != 0,
                                    width: Int(img.width), height: Int(img.height),
-                                   jpeg: Data(bytes: img.jpeg, count: img.length))
-            Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().fn(side)
+                                   jpeg: Data(bytes: jpeg, count: img.length))
+            box.side(side)
         }, ctx)
         if let err = ScannerError(status, detail: sc_last_detail(handle)) { throw err }
     }

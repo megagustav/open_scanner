@@ -193,6 +193,8 @@ struct PhotoGrid: View {
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("grid")) } action: { frames[item.id] = $0 }
                             .id(item.id)
                     }
+                    // Being pulled in by the scanner: a placeholder until both sides arrive.
+                    ForEach(0..<session.incoming, id: \.self) { _ in IncomingCell(size: size) }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -418,13 +420,32 @@ struct PhotoCell: View {
             // Processed again (front and back swapped): fade in again from the placeholder.
             .onChange(of: item.thumbnail == nil) { _, cleared in if cleared { revealed = false } }
 
-            if item.state == .ready && !flags.isEmpty {
+            // Always two lines tall, so the grid doesn't jump as captions change (while adding to Photos, say).
+            Group {
+            if item.state == .added {
+                Text("Added to Photos").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            } else if (item.state == .ready || item.state == .adding) && !flags.isEmpty {
                 Text(flags.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.orange).lineLimit(2).multilineTextAlignment(.center)
-            } else if item.state == .ready {
+            } else if item.state == .ready || item.state == .adding {
                 Text(item.backText.isEmpty ? "Ready" : item.backText).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
+            }
+            .frame(height: 26, alignment: .top)
         }
+    }
+}
+
+/// A photo the scanner is pulling in: the same grey square a photo shows while it's processed.
+struct IncomingCell: View {
+    var size: Double
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 3).fill(.quaternary)
+            .frame(width: size * 0.85 * 2 / 3, height: size * 0.85 * 2 / 3)
+            .overlay { ProgressView().controlSize(.small) }
+            .frame(height: size * 0.85)
+            .transition(.opacity)
     }
 }
 

@@ -114,6 +114,8 @@ final class ScanSession {
     static func keywordList(_ text: String) -> [String] {
         text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
+    /// Photos the scanner has started pulling in that haven't arrived yet (shown as placeholders).
+    var incoming = 0
     var readyItems: [PhotoItem] { items.filter { $0.state == .ready } }
     /// Photos that "Add to Photos" will create: each ready photo, plus its back where "Import back" is on.
     var photosToAdd: Int { readyItems.reduce(0) { $0 + 1 + ($1.importBack && $1.backThumbnail != nil ? 1 : 0) } }
@@ -138,6 +140,9 @@ final class ScanSession {
         let finish: @Sendable ((any Error)?) -> Void = { [weak self] e in
             Task { @MainActor in self?.finishScan(error: e) }
         }
+        let coming: @Sendable (Int) -> Void = { [weak self] delta in
+            Task { @MainActor in self.map { $0.incoming = max(0, $0.incoming + delta) } }
+        }
         let glass: @Sendable (Bool) -> Void = { [weak self] dirty in
             Task { @MainActor in self?.glassDirty = dirty }
         }
@@ -150,7 +155,8 @@ final class ScanSession {
                 if scanner.paperLoaded == false { throw ScannerError.noPaper }
 
                 var sides: [Int: [ScannedSide]] = [:]
-                try scanner.scan(jpegQuality: 100, duplex: true, skewCorrection: settings.scannerSkewCorrection) { side in
+                try scanner.scan(jpegQuality: 100, duplex: true, skewCorrection: settings.scannerSkewCorrection,
+                                 onStart: { _ in coming(1) }) { side in
                     sides[side.sheet, default: []].append(side)
                     guard sides[side.sheet]!.count == 2 else { return }
                     deliver(sides.removeValue(forKey: side.sheet)!)
@@ -173,6 +179,7 @@ final class ScanSession {
 
     private func finishScan(error: (any Error)?) {
         isScanning = false
+        incoming = 0
         scanner = nil
         switch error {
         case nil: message = nil
@@ -196,6 +203,7 @@ final class ScanSession {
             return
         }
         let item = PhotoItem(id: id, folder: folder, scanBatch: batch, settings: settings)
+        incoming = max(0, incoming - 1)  // its placeholder becomes the photo's own
         items.append(item)
         process(item)
     }
@@ -240,6 +248,24 @@ final class ScanSession {
             item.applyDetected(found.map { f, crop in
                 DateCandidate(found: f, crop: crop.map { NSImage(cgImage: $0, size: .zero) })
             })
+            checkSeries(item.scanBatch)
+        }
+    }
+
+    /// A photo whose printed date is years off from the rest of its scan (a camera clock never set, say)
+    /// is flagged for checking, with the year most of the others have.
+    private func checkSeries(_ batch: String) {
+        let dated = items.filter { $0.scanBatch == batch && $0.detectedDate != nil && $0.dateOverride == $0.detectedDate?.date }
+        let years = dated.compactMap { $0.dateOverride?.year }.sorted()
+        guard years.count >= 4 else { return }
+        let usual = years[years.count / 2]
+        // Only a clear series counts: most photos within a year of each other.
+        guard years.filter({ abs($0 - usual) <= 1 }).count * 4 >= years.count * 3 else { return }
+        for item in dated {
+            guard let year = item.dateOverride?.year else { continue }
+            let odd = abs(year - usual) > 2
+            if odd && item.seriesYear == nil { item.dateChecked = false }
+            item.seriesYear = odd ? usual : nil
         }
     }
 

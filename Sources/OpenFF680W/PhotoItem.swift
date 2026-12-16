@@ -34,6 +34,8 @@ final class PhotoItem: Identifiable {
     var dateOverride: PhotoDate?
     /// A date found printed on the photo (and used as `dateOverride`).
     var detectedDate: DateDetector.Found?
+    /// Most of the other photos in this scan date from this year, and this one's printed date is years off.
+    var seriesYear: Int?
     /// Every date found (front first), each with a close-up of where it is.
     var dateCandidates: [DateCandidate] = []
     /// The printed date is still being read (in the background, while scanning goes on).
@@ -93,6 +95,7 @@ final class PhotoItem: Identifiable {
         if dateOverride != nil && dateOverride == detectedDate?.date { dateOverride = nil }
         detectedDate = nil
         dateCandidates = []
+        seriesYear = nil
         dateChecked = true
         thumbnailShown = false
     }
@@ -170,4 +173,13 @@ struct DateCandidate: Identifiable {
     let id = UUID()
     let found: DateDetector.Found
     let crop: NSImage?
+}
+
+extension PhotoDate {
+    var year: Int? {
+        switch self {
+        case .day(let y, _, _), .month(let y, _), .season(let y, _), .year(let y): y
+        default: nil
+        }
+    }
 }
