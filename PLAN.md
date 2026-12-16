@@ -21,9 +21,11 @@ A small Mac app that scans photos on the Epson FastFoto FF-680W and adds them to
 
 Tested and working: the app talks to the scanner directly over USB using ESCI/2, Epson's scanner command protocol, with no driver installed.
 
-- Code: the `ES2Command` layer from **Epson Scan 2 for Linux 6.7.70.0** (GPLv3), built for macOS with a handful of patches, on top of **libusb**.
+- Code: the `ES2Command` layer from **Epson Scan 2 for Linux 6.7.70.0**, built for macOS with a handful of patches, on top of **libusb**.
 - Device: FF-680W = model `ES0170`, USB `04b8:016b`.
-- **Licence consequence:** the app is GPLv3, and its source is published under GPLv3.
+- **Licences:**
+  - Epson's code is **LGPL-2.1-or-later**, and so is libusb. They stay replaceable libraries, and our changes to them are published (`Sources/ScannerCore/epson/CHANGES.md`).
+  - open_scanner itself is open source under **GPL-3.0-or-later** (`LICENSE`).
 - Required patches (all tested):
   - macOS build fixes: `TARGET_OS_EMBEDDED` checks, `semun`, pthread calls, `arc4random_buf`, and removing the IPC interface.
   - USB fixes:
@@ -108,11 +110,13 @@ Scans are kept in a temporary folder until they are added, so a crash or closing
 open_scanner/
   App/                SwiftUI app, review UI, Photos import
   Pipeline/           Swift: side detection, line filter, trim, rotate, back reading, HEIC
-  ScannerCore/        Epson ES2Command C++ (patched) + C shim for Swift
-  ScannerCore/Resources/   ES0170 model info
-  ThirdParty/         libusb (LGPL), rapidjson, sha1
-  Tools/              command-line scan + pipeline tools for testing
-  LICENSE             GPLv3
+  Package.swift       Swift package; needs `brew install boost libusb` to build
+  Sources/ScannerCore/          C interface (include/ScannerCore.h) over Epson's code
+  Sources/ScannerCore/epson/    Epson ES2Command, LGPL-2.1+, patched (CHANGES.md)
+  Sources/ScannerCore/thirdparty/  rapidjson (MIT), sha1
+  Sources/Scanner/    Swift interface: FastFotoScanner, ScannedSide, ScannerError
+  Sources/osscan/     command-line test tool: osscan status | osscan scan FOLDER
+  LICENSE             GPL-3.0-or-later
 ```
 
 - `ScannerCore` exposes a small C API to Swift: `open`, `close`, `status`, `scan(settings, callback per image)`, `cancel`.
@@ -122,7 +126,14 @@ open_scanner/
 ## Milestones
 
 1. ~~**Photos metadata check.**~~ Done: caption, keywords, title and date all come through from the file's IPTC/EXIF metadata with add-only access (see Dates and metadata).
-2. **ScannerCore.** Move the patched Epson code and libusb into the repo as a static library with the C shim. Command-line `scan` tool. Error cases: no paper, jam, double feed, scanner busy, unplugged mid-scan.
+2. ~~**ScannerCore.**~~ Done: Swift package with Epson's trimmed code, a C interface, the `Scanner` Swift module and the `osscan` tool. Tested on the FF-680W:
+   - two photos, both sides, paired correctly (13 s)
+   - empty feeder → "No photo in the feeder."
+   - second program at the same time → "busy"
+   - cancel mid-batch → clean stop, no partial files, scanner reopens at once, remaining photo stays in the feeder
+   - scanner left mid-session by a crashed program → reopens normally
+
+   Not tested yet: unplugging mid-scan, paper jam, double feed (mapped to messages, never triggered). The first photo of a batch takes ~10 s to arrive, later ones ~3 s each.
 3. **Pipeline.** Port the scratchpad tools (`notch`, trim, `vision`) into the Swift `Pipeline` module, with a command-line tool that runs it on saved scans. Add test images: boys at table, boys at door, handwriting back, blank back.
 4. **App.** Batch panel, scan progress, review grid, add to Photos.
 5. **Polish.** Scanner button support, remembering the last batch settings, app icon, notarised build.
