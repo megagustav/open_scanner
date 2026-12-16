@@ -139,15 +139,13 @@ struct BatchPanel: View {
             Section("Location") {
                 LocationField(location: $session.location)
             }
-            Section {
-                NoteText("Reads handwriting on the back into the caption. Off is a little faster.")
-            } header: {
-                SectionHeaderToggle(title: "Scan Back of Photo", toggle: "Scan back of photo", isOn: $readBacks,
-                                    help: "Read the handwriting on the back of every photo")
+            Section("Caption") {
+                CaptionField(caption: $session.caption, prompt: "Caption for every photo")
+                Toggle("Autodetect", isOn: $readBacks)
+                NoteText("Adds what's handwritten on the back to each photo's caption. Read while scanning goes on.")
             }
-            Section("Caption and Keywords") {
-                CaptionKeywordFields(caption: $session.caption, keywords: $session.keywords,
-                                     captionPrompt: "Caption for every photo", keywordsPrompt: "Keywords, separated by commas")
+            Section("Keywords") {
+                KeywordsField(keywords: $session.keywords, prompt: "Keywords, separated by commas")
                 NoteText("Used for every photo, unless a photo has its own.")
             }
         }

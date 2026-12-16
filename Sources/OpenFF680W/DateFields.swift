@@ -123,16 +123,22 @@ func monthName(_ m: Int) -> String { DateFormatter().monthSymbols[max(0, min(11,
 // MARK: Shared panel parts (left column, single photo, several photos)
 
 /// Caption over keywords, the same in all three panels.
-struct CaptionKeywordFields: View {
+struct CaptionField: View {
     @Binding var caption: String
-    @Binding var keywords: String
-    var captionPrompt: String
-    var keywordsPrompt: String
+    var prompt: String
 
     var body: some View {
-        TextField("Caption", text: $caption, prompt: Text(captionPrompt), axis: .vertical)
+        TextField("Caption", text: $caption, prompt: Text(prompt), axis: .vertical)
             .lineLimit(2...4).labelsHidden()
-        TextField("Keywords", text: $keywords, prompt: Text(keywordsPrompt)).labelsHidden()
+    }
+}
+
+struct KeywordsField: View {
+    @Binding var keywords: String
+    var prompt: String
+
+    var body: some View {
+        TextField("Keywords", text: $keywords, prompt: Text(prompt)).labelsHidden()
     }
 }
 

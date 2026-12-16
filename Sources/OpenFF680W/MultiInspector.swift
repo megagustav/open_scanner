@@ -2,7 +2,7 @@ import Pipeline
 import SwiftUI
 
 /// Edits several selected photos at once, laid out like the single-photo panel.
-/// Changes are applied with "Set"; after that, "Revert" puts back what the photos had before.
+/// Changes apply as they're typed; "Revert" then puts back what the photos had before.
 struct MultiInspector: View {
     @Bindable var session: ScanSession
     let items: [PhotoItem]
@@ -14,12 +14,13 @@ struct MultiInspector: View {
     @State private var keywords = ""
     @State private var loadedCaption = ""
     @State private var loadedKeywords = ""
-    // What the photos had before the last Set, for Revert.
+    // What the photos had before the first change, for Revert.
     @State private var place: PhotoLocation?
     @State private var loadedPlace: PhotoLocation?
     @State private var placeUndo: [PhotoItem.ID: (Bool, PhotoLocation?)]?
     @State private var dateUndo: [PhotoItem.ID: (PhotoDate?, PhotoTime?)]?
-    @State private var textUndo: [PhotoItem.ID: (String?, [String], [String])]?
+    @State private var captionUndo: [PhotoItem.ID: String?]?
+    @State private var keywordsUndo: [PhotoItem.ID: ([String], [String])]?
 
     struct DateTexts: Equatable { var year = "", month = "", day = "", time = "" }
 
@@ -47,8 +48,7 @@ struct MultiInspector: View {
                 DateFields(year: $date.year, month: $date.month, day: $date.day, time: $date.time)
                 let note = dateStatus
                 if note.isError || allEmpty { NoteText(note.text, isError: note.isError) }
-                SetRevertButtons(count: count, canSet: date != loadedDate && !note.isError, canRevert: dateUndo != nil,
-                                 set: setDate, revert: revertDate)
+                if dateUndo != nil { RevertButton(action: revertDate) }
             }
 
             Section("Location") {
@@ -56,24 +56,30 @@ struct MultiInspector: View {
                 if place == nil && loadedPlace == nil && !items.allSatisfy({ !$0.ownLocation }) {
                     NoteText("The photos have different locations.")
                 }
-                SetRevertButtons(count: count, canSet: place != loadedPlace, canRevert: placeUndo != nil,
-                                 set: setPlace, revert: revertPlace)
+                if placeUndo != nil { RevertButton(action: revertPlace) }
             }
 
-            Section("Caption and Keywords") {
-                CaptionKeywordFields(caption: $caption, keywords: $keywords,
-                                     captionPrompt: captionPrompt, keywordsPrompt: "More keywords, separated by commas")
-                        SetRevertButtons(count: count, canSet: caption != loadedCaption || keywords != loadedKeywords,
-                                 canRevert: textUndo != nil, set: setText, revert: revertText)
+            Section("Caption") {
+                CaptionField(caption: $caption, prompt: captionPrompt)
+                if captionUndo != nil { RevertButton(action: revertCaption) }
+            }
+            Section("Keywords") {
+                KeywordsField(keywords: $keywords, prompt: "More keywords, separated by commas")
+                if keywordsUndo != nil { RevertButton(action: revertKeywords) }
             }
         }
         .formStyle(.grouped)
         .panel("Details")
-        .onAppear { load(); dateUndo = nil; textUndo = nil; placeUndo = nil }
-        // Follow changes made in the Import column.
+        .onAppear { load(); forgetUndo() }
+        // Follow changes made in the Next Scan column.
         .onChange(of: [session.year, session.month, session.day, session.time, session.caption, session.keywords]) { load() }
         .onChange(of: session.location) { load() }
-        .onChange(of: ids) { load(); dateUndo = nil; textUndo = nil; placeUndo = nil }
+        .onChange(of: ids) { load(); forgetUndo() }
+        // Typing applies to all the selected photos.
+        .onChange(of: date) { if date != loadedDate && !dateStatus.isError { setDate() } }
+        .onChange(of: place) { if place != loadedPlace { setPlace() } }
+        .onChange(of: caption) { if caption != loadedCaption { setCaption() } }
+        .onChange(of: keywords) { if keywords != loadedKeywords { setKeywords() } }
     }
 
     // MARK: Date
@@ -94,14 +100,14 @@ struct MultiInspector: View {
     }
 
     private func setDate() {
-        dateUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.dateOverride, $0.timeOverride)) })
+        if dateUndo == nil { dateUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.dateOverride, $0.timeOverride)) }) }
         // Empty, or the same as the batch: the photos follow the batch date.
         let newDate = allEmpty || date == batchDateTexts ? nil : PhotoDate(year: date.year, month: date.month, day: date.day)
         for item in items {
             item.dateOverride = newDate
             item.timeOverride = newDate == nil ? nil : PhotoTime(date.time)
         }
-        load()
+        loadedDate = date  // keep the fields as typed
     }
 
     private func revertDate() {
@@ -114,12 +120,14 @@ struct MultiInspector: View {
     // MARK: Location
 
     private func setPlace() {
-        placeUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.ownLocation, $0.locationOverride)) })
+        if placeUndo == nil {
+            placeUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.ownLocation, $0.locationOverride)) })
+        }
         for item in items {
             item.ownLocation = place != nil
             item.locationOverride = place
         }
-        load()
+        loadedPlace = place
     }
 
     private func revertPlace() {
@@ -137,25 +145,39 @@ struct MultiInspector: View {
         return session.caption.isEmpty ? "Caption for these photos" : session.caption
     }
 
-    private func setText() {
-        textUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.captionOverride, $0.extraKeywords, $0.removedKeywords)) })
+    private func forgetUndo() { dateUndo = nil; placeUndo = nil; captionUndo = nil; keywordsUndo = nil }
+
+    private func setCaption() {
+        if captionUndo == nil { captionUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.captionOverride) }) }
+        for item in items { item.captionOverride = caption == session.caption ? nil : caption }
+        loadedCaption = caption
+    }
+
+    private func revertCaption() {
+        guard let undo = captionUndo else { return }
+        for item in items { if let c = undo[item.id] { item.captionOverride = c } }
+        captionUndo = nil
+        load()
+    }
+
+    private func setKeywords() {
+        if keywordsUndo == nil {
+            keywordsUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.extraKeywords, $0.removedKeywords)) })
+        }
         let old = ScanSession.keywordList(loadedKeywords), new = ScanSession.keywordList(keywords)
         for item in items {
-            if caption != loadedCaption { item.captionOverride = caption == session.caption ? nil : caption }
             var list = ScanSession.keywordList(session.keywordText(for: item))
             list.removeAll { old.contains($0) && !new.contains($0) }
             for k in new where !list.contains(k) { list.append(k) }
             session.setKeywords(list.joined(separator: ","), for: item)
         }
-        load()
+        loadedKeywords = keywords
     }
 
-    private func revertText() {
-        guard let undo = textUndo else { return }
-        for item in items {
-            if let (c, k, removed) = undo[item.id] { item.captionOverride = c; item.extraKeywords = k; item.removedKeywords = removed }
-        }
-        textUndo = nil
+    private func revertKeywords() {
+        guard let undo = keywordsUndo else { return }
+        for item in items { if let (k, removed) = undo[item.id] { item.extraKeywords = k; item.removedKeywords = removed } }
+        keywordsUndo = nil
         load()
     }
 
@@ -184,19 +206,14 @@ struct MultiInspector: View {
     }
 }
 
-/// "Set for N Photos" when something changed, and "Revert" after setting.
-struct SetRevertButtons: View {
-    let count: Int
-    let canSet: Bool
-    let canRevert: Bool
-    let set: () -> Void
-    let revert: () -> Void
+/// Shown once a change has been applied: puts back what the photos had before.
+struct RevertButton: View {
+    let action: () -> Void
 
     var body: some View {
         HStack {
-            Button("Set for \(count) Photos", action: set).disabled(!canSet)
             Spacer()
-            if canRevert { Button("Revert", action: revert) }
+            Button("Revert", action: action)
         }
     }
 }

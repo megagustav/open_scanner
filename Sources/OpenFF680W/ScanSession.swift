@@ -208,6 +208,7 @@ final class ScanSession {
                 let p = try await processor.prepare(folder: folder, options: options)
                 item.apply(p)
                 if item.settings.detectDates { readDate(item, p, options: options) }
+                if item.settings.readBacks, let back = p.back { readBack(item, back) }
             } catch {
                 item.state = .failed("Could not process this photo.")
             }

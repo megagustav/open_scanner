@@ -55,7 +55,7 @@ struct ScanSettings: Sendable {
     var pipelineOptions: Pipeline.Options {
         var o = Pipeline.Options()
         o.output = output
-        o.readBack = readBacks
+        o.readBack = false  // read in the background instead (see ScanSession.readBack)
         o.autoRotate = autoRotate
         o.removeLines = removeLines
         o.quality = quality

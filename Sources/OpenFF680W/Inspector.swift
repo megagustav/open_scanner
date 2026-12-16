@@ -125,26 +125,32 @@ struct ItemInspector: View {
             }
 
             Section("Location") {
-                Toggle("Use batch location", isOn: Binding(
-                    get: { !item.ownLocation },
-                    set: { useBatch in
-                        item.ownLocation = !useBatch
-                        item.locationOverride = useBatch ? nil : session.location
-                    }))
-                if item.ownLocation {
-                    LocationField(location: $item.locationOverride)
+                // Without a batch location there's nothing to choose between: the field is the photo's own.
+                if session.location != nil {
+                    Toggle("Use batch location", isOn: Binding(
+                        get: { !item.ownLocation },
+                        set: { useBatch in
+                            item.ownLocation = !useBatch
+                            item.locationOverride = useBatch ? nil : session.location
+                        }))
+                }
+                if item.ownLocation || session.location == nil {
+                    LocationField(location: Binding(
+                        get: { item.locationOverride },
+                        set: { item.locationOverride = $0; item.ownLocation = $0 != nil }))
                 } else {
                     LocationField(location: .constant(session.location)).disabled(true)
                 }
             }
 
-            if item.settings.readBacks {
+            if item.backThumbnail != nil {
                 Section {
                     PreviewBox(height: 150) {
                         if let back = item.backThumbnail {
                             preview(back, side: .back)
                         }
                     }
+                    if item.settings.readBacks {
                     // Only the user's own edits count as checked (not the suggestion being filled in).
                     TextField("Text from the back", text: Binding(
                         get: { item.backText },
@@ -164,7 +170,14 @@ struct ItemInspector: View {
                     case .unreadable?: NoteText("Writing found, but it couldn't be read. Type it in, or leave it empty.")
                     case .suggestion?:
                         if !item.backChecked { Button("Text is correct") { item.backChecked = true } }
-                    case nil: EmptyView()
+                    case nil:
+                        if item.readingBack {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                NoteText("Reading the writing on the back…")
+                            }
+                        }
+                    }
                     }
                 } header: {
                     SectionHeaderToggle(title: "Import Back of Photo", toggle: "Import back of photo", isOn: $item.importBack,
@@ -173,28 +186,25 @@ struct ItemInspector: View {
                 }
             }
 
-            Section("Caption and Keywords") {
-                // Shows the batch caption and keywords until this photo is given its own.
-                CaptionKeywordFields(
-                    caption: Binding(get: { item.captionOverride ?? session.caption },
-                                     set: { item.captionOverride = $0 == session.caption ? nil : $0 }),
-                    keywords: Binding(get: { session.keywordText(for: item) },
-                                      set: { session.setKeywords($0, for: item) }),
-                    captionPrompt: "Caption for this photo",
-                    keywordsPrompt: "Keywords, separated by commas")
+            // Show the batch caption and keywords until this photo is given its own.
+            Section("Caption") {
+                CaptionField(caption: Binding(get: { item.captionOverride ?? session.caption },
+                                              set: { item.captionOverride = $0 == session.caption ? nil : $0 }),
+                             prompt: "Caption for this photo")
                 if item.captionOverride != nil {
                     Button("Use Batch Caption") { item.captionOverride = nil }
                 }
             }
-
-            Section("Will be saved with") {
-                let meta = session.metadata(for: item)
-                LabeledContent("Caption", value: meta.caption.isEmpty ? "—" : meta.caption)
-                LabeledContent("Keywords", value: meta.allKeywords.joined(separator: ", "))
-                if item.importBack {
-                    LabeledContent("Back", value: "Added as a second photo (keyword photo-back)")
-                }
+            Section("Keywords") {
+                KeywordsField(keywords: Binding(get: { session.keywordText(for: item) },
+                                                set: { session.setKeywords($0, for: item) }),
+                              prompt: "Keywords, separated by commas")
+                // Keywords the app adds by itself (the fields above already show the rest).
+                let typed = Set(ScanSession.keywordList(session.keywordText(for: item)))
+                let automatic = session.metadata(for: item).allKeywords.filter { !typed.contains($0) }
+                if !automatic.isEmpty { NoteText("Also tagged " + automatic.joined(separator: ", ")) }
             }
+
         }
         .formStyle(.grouped)
         .panel("Details")
