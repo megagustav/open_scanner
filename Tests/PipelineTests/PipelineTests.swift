@@ -194,3 +194,33 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(exif[kCGImagePropertyExifDateTimeOriginal] as? String == "1998:07:01 12:00:00")
     }
 }
+
+@Suite struct StreakFilterTests {
+    /// Adds a light 2-pixel line down the whole image, like the one on the hugging-boys scan.
+    func withStreak(_ img: RGBImage, at x0: Int, by amount: Int) -> RGBImage {
+        var out = img
+        for y in 0..<img.height {
+            for x in x0..<(x0 + 2) {
+                for c in 0..<3 {
+                    let i = (y * img.width + x) * 4 + c
+                    out.pixels[i] = UInt8(min(255, Int(out.pixels[i]) + amount))
+                }
+            }
+        }
+        return out
+    }
+
+    @Test func findsAndRemovesAThinLine() throws {
+        let clean = try fixture("faces_sideways")
+        let x = clean.width / 2 + 5
+        let streaked = withStreak(clean, at: x, by: 8)
+        let found = StreakFilter.detect(streaked)
+        #expect(found.contains { $0.x <= x && x < $0.x + $0.width }, "found: \(found)")
+        let (fixed, _) = StreakFilter.apply(streaked)
+        #expect(StreakFilter.detect(fixed).allSatisfy { !($0.x <= x && x < $0.x + $0.width) })
+    }
+
+    @Test func leavesACleanPhotoAlone() throws {
+        #expect(StreakFilter.detect(try fixture("faces_upside_down")).count <= 1)
+    }
+}

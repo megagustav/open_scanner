@@ -94,7 +94,9 @@ public enum Pipeline {
         var spacing: Double?
         if optimised {
             if options.removeLines {
-                let (filtered, found) = LineFilter.apply(picture)
+                // Thin lines along the feed (glass speck or print scratch), then the scanner's fine line pattern.
+                let (unstreaked, _) = StreakFilter.apply(picture)
+                let (filtered, found) = LineFilter.apply(unstreaked)
                 processed = filtered
                 spacing = found.spacing
             }
