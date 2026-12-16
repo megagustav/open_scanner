@@ -83,14 +83,15 @@ All steps have been tested on real scans; times are for one 15 × 10 cm photo on
 - Photos access needs a real app bundle with `NSPhotoLibraryAddUsageDescription`. A bare command-line tool is refused without a prompt.
 - Add-only access cannot create albums. Batches are grouped by keyword instead, e.g. `batch-2026-12-16-1`, or albums are left to the user.
 
-## The app
+## The app: OpenFF680W
 
-Swift and SwiftUI, macOS 27. One window:
+Swift and SwiftUI, macOS 27, built into `dist/OpenFF680W.app` by `scripts/build-app.sh`. One window:
 
 1. **Batch panel** (set before feeding):
    - Date: day / month / year fields, any can be left empty.
    - Description, optional keywords.
-   - Toggles: **Read backs**, **Lossless**.
+   - Toggle: **Read backs**.
+   - Settings window: **Optimised** (HEIC, quality 80/90/100, default 90; switches for straightening, auto-rotate and line removal, all on) or **Raw** (the scanner's JPEG 100, untouched apart from metadata and a rotation tag).
    - Scanner status: connected, paper loaded, busy, jam.
 2. **Scan.** Press Scan in the app (later: also the scanner's own button). The batch feeds through; thumbnails appear as each photo finishes.
 3. **Review grid.** Each photo shows its flags:
@@ -116,6 +117,10 @@ open_scanner/
   Sources/ScannerCore/thirdparty/  rapidjson (MIT), sha1
   Sources/Scanner/    Swift interface: FastFotoScanner, ScannedSide, ScannerError
   Sources/osscan/     command-line test tool: osscan status | osscan scan FOLDER
+  Sources/Pipeline/   per-photo processing (Swift)
+  Sources/ospipe/     command-line tool: run the processing on saved scans
+  Sources/OpenFF680W/ the app (SwiftUI)
+  App/Info.plist, scripts/build-app.sh   app bundle
   LICENSE             GPL-3.0-or-later
 ```
 
@@ -134,8 +139,11 @@ open_scanner/
    - scanner left mid-session by a crashed program → reopens normally
 
    Not tested yet: unplugging mid-scan, paper jam, double feed (mapped to messages, never triggered). The first photo of a batch takes ~10 s to arrive, later ones ~3 s each.
-3. **Pipeline.** Port the scratchpad tools (`notch`, trim, `vision`) into the Swift `Pipeline` module, with a command-line tool that runs it on saved scans. Add test images: boys at table, boys at door, handwriting back, blank back.
-4. **App.** Batch panel, scan progress, review grid, add to Photos.
+3. ~~**Pipeline.**~~ Done: `Pipeline` Swift module, `ospipe` tool and 15 tests with small fixtures cut from real scans (2.4 MB). On the two test photos: 0.3 s per photo, or 1.6 s with back reading; about 1.0–1.2 MB HEIC.
+   - Line detection now averages 8 strips across the width: line-free scans score ~3–4, scans with lines 23–95, cut-off 10. Some prints show no lines at all (the door photo).
+   - Lossless mode copies the scanner's JPEG without re-compressing; rotation is only an orientation tag.
+   - Vision's text recognition needs about a minute of one-time setup per newly installed program. The app should warm it up in the background at launch.
+4. **App.** Built and tried on the scanner: OpenFF680W scans, processes, shows flags and the review panel (back picture, editable back text, per-photo date, preview of caption and keywords), and brings back unsaved scans after a restart. Still to try: adding to Photos from the app; removing and rotating in the review.
 5. **Polish.** Scanner button support, remembering the last batch settings, app icon, notarised build.
 
 ## Still to test

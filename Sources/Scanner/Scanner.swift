@@ -47,7 +47,7 @@ public enum ScannerError: Error, Equatable, CustomStringConvertible {
 }
 
 /// The Epson FastFoto FF-680W on USB. 600 dpi, 24-bit colour, gamma 1.8,
-/// auto crop and skew correction are fixed; see ScannerCore.h.
+/// and auto crop are fixed; see ScannerCore.h.
 public final class FastFotoScanner: @unchecked Sendable {
     private let handle: OpaquePointer
 
@@ -74,10 +74,11 @@ public final class FastFotoScanner: @unchecked Sendable {
 
     /// Scans everything in the feeder. Blocks until done.
     /// `onSide` is called on a background thread for each side as it arrives.
-    public func scan(jpegQuality: Int = 100, duplex: Bool = true, onSide: @escaping (ScannedSide) -> Void) throws {
+    public func scan(jpegQuality: Int = 100, duplex: Bool = true, skewCorrection: Bool = true,
+                     onSide: @escaping (ScannedSide) -> Void) throws {
         final class Box { let fn: (ScannedSide) -> Void; init(_ fn: @escaping (ScannedSide) -> Void) { self.fn = fn } }
         let box = Box(onSide)
-        var settings = sc_settings(jpeg_quality: Int32(jpegQuality), duplex: duplex ? 1 : 0)
+        var settings = sc_settings(jpeg_quality: Int32(jpegQuality), duplex: duplex ? 1 : 0, skew_correction: skewCorrection ? 1 : 0)
         let ctx = Unmanaged.passRetained(box).toOpaque()
         defer { Unmanaged<Box>.fromOpaque(ctx).release() }
         let status = sc_scan(handle, &settings, { ctx, img in

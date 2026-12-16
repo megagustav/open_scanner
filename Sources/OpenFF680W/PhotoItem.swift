@@ -1,0 +1,86 @@
+import AppKit
+import Foundation
+import Pipeline
+
+/// One scanned photo, from scanning through review to Photos.
+@MainActor @Observable
+final class PhotoItem: Identifiable {
+    enum State: Equatable {
+        case processing
+        case ready
+        case failed(String)
+        case adding
+        case added
+    }
+
+    let id: UUID
+    /// Folder holding the scanner's JPEGs until the photo is added (survives a crash).
+    let folder: URL
+    let scanBatch: String
+    let settings: ScanSettings
+
+    var state: State = .processing
+    var prepared: Pipeline.Prepared?
+    var thumbnail: NSImage?
+    var backThumbnail: NSImage?
+
+    /// Text for the caption, from the back; prefilled with the suggestion.
+    var backText = ""
+    var backAlternatives: [String] = []
+    var backResult: BackReader.Result?
+    /// Set once the user has looked at (or edited) the back text.
+    var backChecked = false
+    /// Date for this photo only; nil means "use the batch date".
+    var dateOverride: PhotoDate?
+    /// Also add the back to Photos, as its own photo next to the front.
+    var importBack = false
+
+    init(id: UUID = UUID(), folder: URL, scanBatch: String, settings: ScanSettings) {
+        self.id = id
+        self.folder = folder
+        self.scanBatch = scanBatch
+        self.settings = settings
+    }
+
+    func apply(_ p: Pipeline.Prepared) {
+        let first = prepared == nil
+        prepared = p
+        thumbnail = NSImage(cgImage: p.picture.downscaled(maxSide: 600), size: .zero)
+        guard first else { return }  // a manual rotation keeps the back and any edited text
+        backThumbnail = p.back.map { NSImage(cgImage: $0.downscaled(maxSide: 900), size: .zero) }
+        backResult = p.backResult
+        if case let .suggestion(text, alternatives)? = p.backResult {
+            backText = text
+            backAlternatives = alternatives
+        }
+        state = .ready
+    }
+
+    /// Writes a full-size JPEG of the picture or the back for Quick Look, and returns its file.
+    func previewFile(back: Bool) async -> URL? {
+        guard let p = prepared, let image = back ? p.back : p.picture else { return nil }
+        let url = folder.appendingPathComponent(back ? "preview-back.jpg" : "preview-front-\(p.quarterTurns).jpg")
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        let ok = await Task.detached { () -> Bool in
+            guard let dst = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { return false }
+            CGImageDestinationAddImage(dst, image.cgImage(), [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+            return CGImageDestinationFinalize(dst)
+        }.value
+        return ok ? url : nil
+    }
+
+    func rotate(clockwiseQuarterTurns turns: Int) {
+        guard let p = prepared else { return }
+        apply(p.rotated(clockwiseQuarterTurns: turns))
+    }
+
+    /// Things to look at before adding, shown as badges.
+    func flags(batchDate: PhotoDate) -> [String] {
+        var f: [String] = []
+        if let p = prepared, p.flags.contains(.checkRotation) { f.append("Check rotation") }
+        if backResult == .unreadable && backText.isEmpty { f.append("Back unreadable") }
+        if case .suggestion? = backResult, !backChecked { f.append("Check back text") }
+        if (dateOverride ?? batchDate) == .unknown { f.append("No date") }
+        return f
+    }
+}

@@ -2,7 +2,7 @@
 //
 // Wraps Epson's ES2Command (ESC/I-2) layer, LGPL-2.1+, see epson/COPYING.
 // Settings that open_scanner never changes (600 dpi, 24-bit colour, gamma 1.8,
-// auto crop, skew correction, JPEG output) are fixed inside sc_scan().
+// auto crop, JPEG output) are fixed inside sc_scan().
 #ifndef SCANNER_CORE_H
 #define SCANNER_CORE_H
 
@@ -39,6 +39,7 @@ typedef struct {
 typedef struct {
     int jpeg_quality;     // 1-100; open_scanner uses 100
     int duplex;           // 1 = both sides
+    int skew_correction;  // 1 = straighten crooked photos (scanner crops to the straightened photo)
 } sc_settings;
 
 // Called on a background thread for each side as it arrives.

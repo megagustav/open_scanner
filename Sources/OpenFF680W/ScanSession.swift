@@ -1,0 +1,271 @@
+import Foundation
+import Photos
+import Pipeline
+import Scanner
+
+/// Processes one photo at a time; the pipeline already uses all cores inside each step.
+actor Processor {
+    func prepare(folder: URL, options: Pipeline.Options) throws -> Pipeline.Prepared {
+        let a = try Data(contentsOf: folder.appendingPathComponent("side-a.jpg"))
+        let b = try? Data(contentsOf: folder.appendingPathComponent("side-b.jpg"))
+        return try Pipeline.prepare(sideA: a, sideB: b, options: options)
+    }
+}
+
+/// Everything in the window: batch details, scanned photos, scanning and importing.
+@MainActor @Observable
+final class ScanSession {
+    // Batch details (apply to every photo unless a photo has its own date).
+    var year = ""
+    var month = ""
+    var day = ""
+    var caption = ""
+    var keywords = ""
+
+    var items: [PhotoItem] = []
+    var selection: Set<PhotoItem.ID> = []
+    var isScanning = false
+    var isAdding = false
+    var showSettings = false
+    /// A short note in the footer; it clears itself after a few seconds.
+    var message: String? {
+        didSet {
+            guard let shown = message else { return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                if self?.message == shown { self?.message = nil }
+            }
+        }
+    }
+    /// Stays in the footer until dismissed.
+    var error: String?
+
+    private var scanner: FastFotoScanner?
+    private let processor = Processor()
+
+    /// Scans waiting to be added; kept on disk so a crash or quit loses nothing.
+    static let pendingFolder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("OpenFF680W/pending", isDirectory: true)
+    }()
+
+    // MARK: Batch date
+
+    /// nil when the fields don't make a valid date.
+    var batchDate: PhotoDate? { PhotoDate(year: year, month: month, day: day) }
+
+    var selectedItems: [PhotoItem] { items.filter { selection.contains($0.id) } }
+    var readyItems: [PhotoItem] { items.filter { $0.state == .ready } }
+
+    // MARK: Scanning
+
+    func scan() {
+        guard !isScanning else { return }
+        error = nil
+        isScanning = true
+        message = nil
+        let settings = ScanSettings.current()
+        let batch = "scan-" + Self.batchStamp.string(from: Date())
+
+        // Only these @Sendable hand-offs cross from the scanning thread to the window.
+        let deliver: @Sendable ([ScannedSide]) -> Void = { [weak self] sides in
+            Task { @MainActor in self?.received(sides, batch: batch, settings: settings) }
+        }
+        let attach: @Sendable (FastFotoScanner?) -> Void = { [weak self] s in
+            Task { @MainActor in self?.scanner = s }
+        }
+        let finish: @Sendable ((any Error)?) -> Void = { [weak self] e in
+            Task { @MainActor in self?.finishScan(error: e) }
+        }
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let scanner = try FastFotoScanner()
+                attach(scanner)
+                defer { attach(nil) }
+                if scanner.paperLoaded == false { throw ScannerError.noPaper }
+
+                var sides: [Int: [ScannedSide]] = [:]
+                try scanner.scan(jpegQuality: 100, duplex: true, skewCorrection: settings.scannerSkewCorrection) { side in
+                    sides[side.sheet, default: []].append(side)
+                    guard sides[side.sheet]!.count == 2 else { return }
+                    deliver(sides.removeValue(forKey: side.sheet)!)
+                }
+                // A single side left over (should not happen with duplex) still gets processed.
+                for (_, rest) in sides { deliver(rest) }
+                finish(nil)
+            } catch {
+                finish(error)
+            }
+        }
+    }
+
+    func cancelScan() {
+        scanner?.cancel()
+        message = "Cancelling…"
+    }
+
+    private func finishScan(error: (any Error)?) {
+        isScanning = false
+        scanner = nil
+        switch error {
+        case nil: message = nil
+        case ScannerError.cancelled?: message = "Scan cancelled."
+        case let e as ScannerError: self.error = e.description; message = nil
+        case let e?: self.error = e.localizedDescription; message = nil
+        }
+    }
+
+    private func received(_ sides: [ScannedSide], batch: String, settings: ScanSettings) {
+        let id = UUID()
+        let folder = Self.pendingFolder.appendingPathComponent(id.uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (i, side) in sides.enumerated() {
+                try side.jpeg.write(to: folder.appendingPathComponent(i == 0 ? "side-a.jpg" : "side-b.jpg"))
+            }
+            try batch.write(to: folder.appendingPathComponent("batch.txt"), atomically: true, encoding: .utf8)
+        } catch {
+            self.error = "Could not save the scan: \(error.localizedDescription)"
+            return
+        }
+        let item = PhotoItem(id: id, folder: folder, scanBatch: batch, settings: settings)
+        items.append(item)
+        process(item)
+    }
+
+    private func process(_ item: PhotoItem) {
+        let options = item.settings.pipelineOptions
+        let folder = item.folder
+        Task {
+            do {
+                let p = try await processor.prepare(folder: folder, options: options)
+                item.apply(p)
+            } catch {
+                item.state = .failed("Could not process this photo.")
+            }
+        }
+    }
+
+    /// Reloads scans that were not added before the app quit.
+    func loadPending() {
+        let fm = FileManager.default
+        guard let folders = try? fm.contentsOfDirectory(at: Self.pendingFolder, includingPropertiesForKeys: [.creationDateKey])
+        else { return }
+        let sorted = folders.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return a < b
+        }
+        for folder in sorted where fm.fileExists(atPath: folder.appendingPathComponent("side-a.jpg").path) {
+            let batch = (try? String(contentsOf: folder.appendingPathComponent("batch.txt"), encoding: .utf8)) ?? "scan"
+            let item = PhotoItem(id: UUID(uuidString: folder.lastPathComponent) ?? UUID(), folder: folder,
+                                 scanBatch: batch, settings: .current())
+            items.append(item)
+            process(item)
+        }
+        if !items.isEmpty { message = "\(items.count) scans from last time are back for review." }
+    }
+
+    /// Text recognition needs about a minute of one-time setup in a newly installed app; do it quietly now.
+    func warmUpTextRecognition() {
+        Task.detached(priority: .background) {
+            var px = [UInt8](repeating: 255, count: 64 * 64 * 4)
+            for i in stride(from: 0, to: px.count, by: 37) { px[i] = 0 }
+            _ = BackReader.read(RGBImage(width: 64, height: 64, pixels: px), angleStep: 360)
+        }
+    }
+
+    // MARK: Editing
+
+    func remove(_ ids: Set<PhotoItem.ID>) {
+        for item in items where ids.contains(item.id) && item.state != .adding {
+            try? FileManager.default.removeItem(at: item.folder)
+        }
+        items.removeAll { ids.contains($0.id) && $0.state != .adding }
+        selection.subtract(ids)
+    }
+
+    func clearAdded() {
+        items.removeAll { $0.state == .added }
+    }
+
+    // MARK: Adding to Photos
+
+    func metadata(for item: PhotoItem) -> PhotoMetadata {
+        let date = item.dateOverride ?? batchDate ?? .unknown
+        let text = [caption, item.backText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let extra = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return PhotoMetadata(date: date, caption: text.joined(separator: " — "), keywords: extra + [item.scanBatch])
+    }
+
+    func addToPhotos() {
+        let toAdd = readyItems
+        guard !toAdd.isEmpty, !isAdding else { return }
+        guard batchDate != nil else { error = "The batch date isn't valid. Use year, year + month, or a full date."; return }
+        isAdding = true
+        error = nil
+        Task {
+            defer { isAdding = false }
+            guard await PhotosImporter.requestAccess() else {
+                error = "OpenFF680W may not add to Photos. Allow it in System Settings → Privacy & Security → Photos."
+                return
+            }
+            var added = 0
+            for item in toAdd {
+                guard let prepared = item.prepared else { continue }
+                item.state = .adding
+                let meta = metadata(for: item)
+                let options = item.settings.pipelineOptions
+                do {
+                    let data = try await Task.detached { try Pipeline.encode(prepared, metadata: meta, options: options) }.value
+                    let file = item.folder.appendingPathComponent("photo." + options.output.fileExtension)
+                    try data.write(to: file)
+                    try await PhotosImporter.add(file)
+                    if item.importBack {
+                        var backMeta = meta
+                        backMeta.keywords.append("photo-back")
+                        backMeta.title = "Back"
+                        if let backData = try await Task.detached(operation: {
+                            try Pipeline.encodeBack(prepared, metadata: backMeta, options: options)
+                        }).value {
+                            let backFile = item.folder.appendingPathComponent("back." + options.output.fileExtension)
+                            try backData.write(to: backFile)
+                            try await PhotosImporter.add(backFile)
+                        }
+                    }
+                    item.state = .added
+                    try? FileManager.default.removeItem(at: item.folder)
+                    added += 1
+                } catch {
+                    item.state = .ready
+                    self.error = "Could not add a photo: \(error.localizedDescription)"
+                    break
+                }
+            }
+            message = added == 1 ? "Added 1 photo to Photos." : "Added \(added) photos to Photos."
+        }
+    }
+
+    private static let batchStamp: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd-HHmm"
+        return f
+    }()
+}
+
+/// Add-only access: this app can add to the library but never see or delete anything in it.
+enum PhotosImporter {
+    static func requestAccess() async -> Bool {
+        await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized
+    }
+
+    /// Adds a file. Its caption, keywords and date come from the file's own metadata.
+    static func add(_ file: URL) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = false
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: file, options: options)
+        }
+    }
+}

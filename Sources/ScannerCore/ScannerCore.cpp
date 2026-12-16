@@ -194,6 +194,7 @@ int sc_paper_loaded(sc_scanner* s) {
 sc_status sc_scan(sc_scanner* s, const sc_settings* settings, sc_image_callback callback, void* context) {
     int quality = settings && settings->jpeg_quality >= 1 && settings->jpeg_quality <= 100 ? settings->jpeg_quality : 100;
     bool duplex = settings ? settings->duplex != 0 : true;
+    bool skew = settings ? settings->skew_correction != 0 : true;
 
     std::string json = std::string("{")
         + "\"functionalUnitType\":{\"int\":2},"          // feeder
@@ -202,7 +203,7 @@ sc_status sc_scan(sc_scanner* s, const sc_settings* settings, sc_image_callback 
         + "\"gammaMode\":{\"int\":4},"                   // gamma 1.8
         + "\"duplex\":{\"boolean\":" + (duplex ? "true" : "false") + "},"
         + "\"autoCropping\":{\"boolean\":true},"
-        + "\"skewCorrection\":{\"boolean\":true},"
+        + "\"skewCorrection\":{\"boolean\":" + (skew ? "true" : "false") + "},"
         + "\"imageFormat\":{\"int\":1},"                 // JPEG
         + "\"JPEGQuality\":{\"int\":" + std::to_string(quality) + "},"
         + "\"scanningMode\":{\"int\":0},"                // normal speed

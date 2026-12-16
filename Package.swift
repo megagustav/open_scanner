@@ -10,7 +10,10 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "Scanner", targets: ["Scanner"]),
+        .library(name: "Pipeline", targets: ["Pipeline"]),
         .executable(name: "osscan", targets: ["osscan"]),
+        .executable(name: "ospipe", targets: ["ospipe"]),
+        .executable(name: "OpenFF680W", targets: ["OpenFF680W"]),
     ],
     targets: [
         // Epson's ES2Command (LGPL-2.1+, patched for macOS; see epson/CHANGES.md)
@@ -50,6 +53,13 @@ let package = Package(
             dependencies: ["ScannerCore"],
             resources: [.copy("Resources")]
         ),
+        // Photo processing: side pick, line filter, trim, rotation, back reading, HEIC + metadata.
+        .target(name: "Pipeline"),
+        // The app. Bundle it with scripts/build-app.sh (Photos access needs a real .app).
+        .executableTarget(name: "OpenFF680W", dependencies: ["Scanner", "Pipeline"]),
+        // Command-line tool: run the processing on saved scans.
+        .executableTarget(name: "ospipe", dependencies: ["Pipeline"]),
+        .testTarget(name: "PipelineTests", dependencies: ["Pipeline"], resources: [.copy("Fixtures")]),
         // Command-line tool for testing: osscan status | osscan scan FOLDER
         .executableTarget(
             name: "osscan",
