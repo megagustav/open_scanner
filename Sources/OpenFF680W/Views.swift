@@ -31,8 +31,7 @@ struct ContentView: View {
                         Label("Scan", systemImage: "scanner").labelStyle(.titleAndIcon)
                     }
                         .prominentToolbarButton()
-                        .keyboardShortcut("r")
-                        .help("Scan everything in the feeder (⌘R)")
+                        .help("Scan everything in the feeder (⌘N)")
                 }
             }
             if #available(macOS 26, *) {
@@ -47,7 +46,7 @@ struct ContentView: View {
                         .labelStyle(.titleAndIcon)
                 }
                 .disabled(session.readyItems.isEmpty || session.isAdding || session.isScanning)
-                .keyboardShortcut(.return, modifiers: .command)
+                .help("Add the reviewed photos to Photos (⌘↩)")
             }
         }
         .navigationTitle("OpenFF680W")
