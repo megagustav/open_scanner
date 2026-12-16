@@ -1,4 +1,5 @@
 import Foundation
+import CoreText
 import ImageIO
 import Testing
 @testable import Pipeline
@@ -212,6 +213,19 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(iptc[kCGImagePropertyIPTCKeywords] as? [String] == ["scanned", "date-approx", "date-year", "holiday"])
         #expect(exif[kCGImagePropertyExifDateTimeOriginal] as? String == "1998:07:01 12:00:00")
     }
+
+    @Test func locationIsWrittenAsGPS() throws {
+        let image = try fixture("faces_sideways")
+        let place = PhotoLocation(name: "Sainte-Maxime", latitude: 43.309, longitude: -6.636)
+        let data = try Pipeline.encode(Pipeline.Prepared(picture: image), metadata: PhotoMetadata(date: .year(1998), location: place))
+        let src = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let props = try #require(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
+        let gps = try #require(props[kCGImagePropertyGPSDictionary] as? [CFString: Any])
+        #expect(abs((gps[kCGImagePropertyGPSLatitude] as? Double ?? 0) - 43.309) < 0.001)
+        #expect(gps[kCGImagePropertyGPSLatitudeRef] as? String == "N")
+        #expect(abs((gps[kCGImagePropertyGPSLongitude] as? Double ?? 0) - 6.636) < 0.001)
+        #expect(gps[kCGImagePropertyGPSLongitudeRef] as? String == "W")
+    }
 }
 
 @Suite struct StreakFilterTests {
@@ -241,5 +255,110 @@ func fixture(_ name: String) throws -> RGBImage {
 
     @Test func leavesACleanPhotoAlone() throws {
         #expect(StreakFilter.detect(try fixture("faces_upside_down")).count <= 1)
+    }
+
+    /// A line that the scanner's straightening turned slightly (here 20 px over the height, about 1.7°).
+    @Test func removesASlantedLine() throws {
+        let img = try fixture("faces_upside_down")
+        var out = img
+        let x0 = img.width / 2 - 20
+        for y in 0..<img.height {
+            let x = x0 + Int((20 * Double(y) / Double(img.height)).rounded())
+            for xx in x..<(x + 2) { for c in 0..<3 {
+                let i = (y * img.width + xx) * 4 + c
+                out.pixels[i] = UInt8(min(255, Int(out.pixels[i]) + 14))
+            } }
+        }
+        #expect(StreakFilter.detect(out).allSatisfy { abs($0.x - x0) > 30 })  // the straight search can't see it
+        let (fixed, found) = StreakFilter.apply(out)
+        #expect(found.contains { abs($0.x - x0) <= 3 })
+        // Along the line, what's left of the added brightness is small.
+        var left = 0.0
+        for y in stride(from: 0, to: img.height, by: 7) {
+            let x = x0 + Int((20 * Double(y) / Double(img.height)).rounded())
+            let i = (y * img.width + x) * 4
+            left += Double(fixed.pixels[i]) - Double(img.pixels[i])
+        }
+        #expect(abs(left / Double(img.height / 7 + 1)) < 4)
+    }
+}
+
+@Suite struct DateDetectorTests {
+    func parse(_ text: String, _ source: DateDetector.Source, dayFirst: Bool = true) -> DateDetector.Found? {
+        DateDetector.parse([text], source: source, dayFirst: dayFirst)
+    }
+
+    @Test func readsCameraImprints() {
+        #expect(parse("'92 11 24", .front)?.date == .day(year: 1992, month: 11, day: 24))
+        #expect(parse("25 5 '90", .front)?.date == .day(year: 1990, month: 5, day: 25))
+        #expect(parse("’98 7 3", .front)?.date == .day(year: 1998, month: 7, day: 3))
+        #expect(parse("'92 11 24", .front)?.certain == true)
+        // Year last, both small: the Mac's order decides, and it's marked as a guess.
+        #expect(parse("3 7 '95", .front, dayFirst: true)?.date == .day(year: 1995, month: 7, day: 3))
+        #expect(parse("3 7 '95", .front, dayFirst: false)?.date == .day(year: 1995, month: 3, day: 7))
+        #expect(parse("3 7 '95", .front)?.certain == false)
+        // Misread 7-segment digits.
+        #expect(parse("'9Z 11 Z4", .front)?.date == .day(year: 1992, month: 11, day: 24))
+        #expect(parse("no date here", .front) == nil)
+    }
+
+    @Test func readsBackprints() {
+        #expect(parse("06.00 < 1 > P3", .back)?.date == .month(year: 2000, month: 6))
+        #expect(parse("06.00 < 1 > P3", .back)?.certain == true)
+        #expect(parse("12/97", .back)?.date == .month(year: 1997, month: 12))
+        #expect(parse("<16> 03.05 NNN", .back)?.date == .month(year: 2005, month: 3))
+        #expect(parse("<16> 03.05 NNN", .back)?.certain == false)   // could be May 2003
+        #expect(parse("24.11.92", .back)?.date == .day(year: 1992, month: 11, day: 24))
+        #expect(parse("14:30", .back) == nil)
+        #expect(parse("Juni 2001", .back)?.date == .month(year: 2001, month: 6))
+        #expect(parse("Dec '97", .back)?.date == .month(year: 1997, month: 12))
+        #expect(parse(":11'93.", .back)?.date == .month(year: 1993, month: 11))
+        // Old prints: '26 is far more likely 1992 read upside down than 2026, and two-digit years from 70 are 19xx.
+        #expect(parse("'85 3 4", .front)?.date == .day(year: 1985, month: 3, day: 4))
+    }
+
+    /// Draws text onto a photo, as a camera imprint (orange, bottom right) or a backprint (dark, on white).
+    func drawn(_ text: String, on img: RGBImage, colour: CGColor, size: CGFloat, at point: CGPoint) throws -> RGBImage {
+        let cg = img.cgImage()
+        let ctx = try #require(CGContext(data: nil, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        let font = CTFontCreateWithName("Menlo-Bold" as CFString, size, nil)
+        let attrs = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: colour] as CFDictionary
+        let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, text as CFString, attrs)!)
+        ctx.textPosition = point
+        CTLineDraw(line, ctx)
+        return try RGBImage(cgImage: try #require(ctx.makeImage()))
+    }
+
+    /// Real scans: a faded pink imprint on a light wall and a red one on a dark background, both upside down
+    /// (the photos went in upside down).
+    @Test func readsRealImprints() throws {
+        let pale = try #require(DateDetector.front(try fixture("imprint_pale_upside_down")))
+        #expect(pale.date == .day(year: 1992, month: 11, day: 24))
+        let red = try #require(DateDetector.front(try fixture("imprint_red_upside_down")))
+        #expect(red.date == .day(year: 1992, month: 11, day: 22))
+        #expect(red.certain)
+        // The last digit sits on a light stripe (a sweater behind), which pales its red.
+        let striped = try #require(DateDetector.front(try fixture("imprint_on_stripe_upside_down")))
+        #expect(striped.date == .day(year: 1992, month: 11, day: 22))
+        // A photo without an imprint.
+        #expect(DateDetector.front(try fixture("faces_sideways")) == nil)
+    }
+
+    /// A faint blue lab stamp, month'year.
+    @Test func readsAStampedMonth() throws {
+        #expect(DateDetector.back(try fixture("back_stamp_month_year"))?.date == .month(year: 1993, month: 1))
+    }
+
+    @Test func findsABackprintUpsideDown() throws {
+        // A 15 × 10 cm print at 600 dpi has its backprint about 2.5 mm (60 px) tall.
+        let white = RGBImage(width: 3000, height: 2000, pixels: [UInt8](repeating: 255, count: 3000 * 2000 * 4))
+        let printed = try drawn("06.00 < 1 > P3  N 0123", on: white, colour: CGColor(gray: 0.3, alpha: 1),
+                                size: 60, at: CGPoint(x: 120, y: 80))
+        let found = DateDetector.back(printed.rotated(clockwiseQuarterTurns: 2))
+        #expect(found?.date == .month(year: 2000, month: 6))
+        #expect(found?.source == .back)
     }
 }

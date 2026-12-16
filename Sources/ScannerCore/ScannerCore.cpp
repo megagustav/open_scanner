@@ -191,6 +191,24 @@ int sc_paper_loaded(sc_scanner* s) {
     return -1;
 }
 
+// Reads one number from the JSON Epson's layer returns for a key ({"key":{"int":N}} or similar).
+static int numberForKey(sc_scanner* s, ES_CHAR_CPTR key) {
+    if (!s) return -1;
+    CESResultString v;
+    if (s->es->GetValueForKey(key, &v)) return -1;
+    std::string json = v.Get();
+    size_t i = json.find_first_of("0123456789", json.find(':'));
+    if (i == std::string::npos) return -1;
+    return std::atoi(json.c_str() + i);
+}
+
+int sc_glass_dirty(sc_scanner* s) {
+    int v = numberForKey(s, kESSensorGlassStatus);
+    return v < 0 ? -1 : (v == kESSensorGlassDirty ? 1 : 0);
+}
+
+int sc_glass_dirt_sensitivity(sc_scanner* s) { return numberForKey(s, kESSensorGlassDirtSensitivity); }
+
 sc_status sc_scan(sc_scanner* s, const sc_settings* settings, sc_image_callback callback, void* context) {
     int quality = settings && settings->jpeg_quality >= 1 && settings->jpeg_quality <= 100 ? settings->jpeg_quality : 100;
     bool duplex = settings ? settings->duplex != 0 : true;

@@ -49,6 +49,8 @@ do {
         count += 1
     }
     say("done: \(count) sides")
+    say("glass: " + (scanner.glassIsDirty.map { $0 ? "dirty" : "clean" } ?? "unknown")
+        + ", dirt check sensitivity: " + (scanner.glassDirtSensitivity.map { ["off", "low", "normal"][min(2, $0)] } ?? "unknown"))
 } catch let err as ScannerError {
     say("error: \(err)")
     exit(1)

@@ -60,6 +60,10 @@ int sc_paper_loaded(sc_scanner* scanner);
 sc_status sc_scan(sc_scanner* scanner, const sc_settings* settings,
                   sc_image_callback callback, void* context);
 
+// The scanner's own check of its glass: 1 dirty (lines likely), 0 clean, -1 unknown. Call after a scan.
+int sc_glass_dirty(sc_scanner* scanner);
+// How sensitive that check is: 0 off, 1 low, 2 normal, -1 unknown.
+int sc_glass_dirt_sensitivity(sc_scanner* scanner);
 // Safe to call from another thread while sc_scan is running.
 void sc_cancel(sc_scanner* scanner);
 

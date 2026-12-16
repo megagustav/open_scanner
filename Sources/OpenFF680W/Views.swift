@@ -8,14 +8,17 @@ struct ContentView: View {
     @AppStorage(SettingKey.output) private var output = Pipeline.Output.optimised.rawValue
 
     var body: some View {
-        HSplitView {
-            BatchPanel(session: session, readBacks: $readBacks)
-                .frame(minWidth: 280, maxWidth: 280, maxHeight: .infinity)
-            PhotoGrid(session: session)
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor))
-            Inspector(session: session)
-                .frame(minWidth: 300, idealWidth: 340, maxWidth: 480, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            HSplitView {
+                BatchPanel(session: session, readBacks: $readBacks)
+                    .frame(minWidth: sideWidth, maxWidth: sideWidth, maxHeight: .infinity)
+                PhotoGrid(session: session)
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor))
+                Inspector(session: session)
+                    .frame(minWidth: sideWidth, maxWidth: sideWidth, maxHeight: .infinity)
+            }
+            StatusBar(session: session)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -47,13 +50,15 @@ struct ContentView: View {
                 .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .safeAreaInset(edge: .bottom) { StatusBar(session: session) }
         .navigationTitle("OpenFF680W")
         .sheet(isPresented: $session.showSettings) {
             SettingsView { session.showSettings = false }
         }
     }
 }
+
+/// Both side columns have this width; only the photos in the middle resize with the window.
+let sideWidth: CGFloat = 280
 
 struct StatusBar: View {
     @Bindable var session: ScanSession
@@ -66,6 +71,14 @@ struct StatusBar: View {
             if let error = session.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                 Button("Dismiss") { session.error = nil }.buttonStyle(.borderless)
+            } else if session.glassDirty && !session.isScanning {
+                Label("The scanner reports dirt on its glass. That causes thin lines in scans.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Button("How to Clean") { session.showCleaningHelp = true }
+                    .buttonStyle(.borderless)
+                    .popover(isPresented: $session.showCleaningHelp, arrowEdge: .top) { CleaningHelp() }
+                Button("Dismiss") { session.glassDirty = false }.buttonStyle(.borderless)
             } else if session.isScanning || session.isAdding {
                 ProgressView().controlSize(.small)
                 Text(session.isAdding ? "Adding to Photos…" : (session.message ?? "Scanning…")).foregroundStyle(.secondary)
@@ -84,31 +97,62 @@ struct StatusBar: View {
     }
 }
 
+/// Epson's usual steps for cleaning inside the scanner.
+struct CleaningHelp: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Cleaning the scanner glass").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("1. Turn the scanner off and unplug it.")
+                Text("2. Open the cover with the release lever on the front.")
+                Text("3. Wipe both glass strips (above and below the paper path) with a soft, lint-free cloth. "
+                     + "If needed, put a little glass cleaner on the cloth, never on the glass.")
+                Text("4. Wipe the rubber rollers too: dust on them ends up on the glass.")
+                Text("5. Let everything dry, then close the cover.")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Text("Until then, “Remove scan lines” in Settings takes most lines out.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(width: 340)
+    }
+}
+
 // MARK: Batch details
 
 struct BatchPanel: View {
     @Bindable var session: ScanSession
     @Binding var readBacks: Bool
+    @AppStorage(SettingKey.detectDates) private var detectDates = false
 
     var body: some View {
         Form {
-            Section("Date") {
+            Section("Date and Time") {
                 DateFields(year: $session.year, month: $session.month, day: $session.day, time: $session.time)
                 let note = dateNote(date: session.batchDate, timeText: session.time)
-                Text(note.text).font(.caption).foregroundStyle(note.isError ? .red : .secondary)
+                if note.isError { NoteText(note.text, isError: true) }
+                Toggle("Autodetect", isOn: $detectDates)
+                NoteText("Reads dates printed on the photo (a camera's orange date, or the lab's print on the back) "
+                         + "and uses them instead. Adds about a second per photo.")
             }
-            Section("Description") {
-                TextField("Caption for every photo", text: $session.caption, prompt: Text("Caption for every photo"), axis: .vertical)
-                    .lineLimit(2...4).labelsHidden()
-                TextField("Keywords, separated by commas", text: $session.keywords, prompt: Text("Keywords, separated by commas")).labelsHidden()
+            Section("Location") {
+                LocationField(location: $session.location)
             }
             Section {
-                Toggle("Read backs", isOn: $readBacks)
-                Text("Reads handwriting on the back into the caption. Off is a little faster.")
-                    .font(.caption).foregroundStyle(.secondary)
+                NoteText("Reads handwriting on the back into the caption. Off is a little faster.")
+            } header: {
+                SectionHeaderToggle(title: "Scan Back of Photo", toggle: "Scan back of photo", isOn: $readBacks,
+                                    help: "Read the handwriting on the back of every photo")
+            }
+            Section("Caption and Keywords") {
+                CaptionKeywordFields(caption: $session.caption, keywords: $session.keywords,
+                                     captionPrompt: "Caption for every photo", keywordsPrompt: "Keywords, separated by commas")
+                NoteText("Used for every photo, unless a photo has its own.")
             }
         }
         .formStyle(.grouped)
+        .panel("Import")
         .task {
             // macOS puts the cursor in the first field (Year) when the window opens, which hides its hint.
             // Start with nothing selected; a click into a field works as usual.
@@ -143,6 +187,8 @@ struct PhotoGrid: View {
                         PhotoCell(item: item, flags: item.flags(batchDate: session.batchDate ?? .unknown),
                                   selected: session.selection.contains(item.id), size: size)
                             .onTapGesture { select(item) }
+                            .contextMenu { menu(for: item) }
+                            .photoDrag(item.id, session: session)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("grid")) } action: { frames[item.id] = $0 }
                     }
                 }
@@ -162,6 +208,7 @@ struct PhotoGrid: View {
                 }
                 .coordinateSpace(.named("grid"))
             }
+            .photoDragContainer(session: session)
             .gesture(MagnifyGesture()
                 .onChanged { g in
                     let start = pinchStart ?? size
@@ -188,15 +235,33 @@ struct PhotoGrid: View {
 
     /// Click: select one. ⌘-click: add or remove one. ⇧-click: select everything from the last click to here.
     /// Space: Quick Look of the selected photos (arrow keys step through them).
-    private func quickLook() {
-        let chosen = session.selectedItems.filter { $0.prepared != nil }
-        guard !chosen.isEmpty else { return }
+    private func quickLook(_ start: PhotoItem? = nil) {
+        let anchor = session.items.first { $0.id == session.selectionAnchor && session.selection.contains($0.id) }
+        guard let item = start ?? anchor ?? session.selectedItems.first else { return }
         Task {
-            var urls: [URL] = []
-            for item in chosen { if let u = await item.previewFile(back: false) { urls.append(u) } }
-            quickLookURLs = urls
-            quickLookURL = urls.first
+            guard let (first, all) = await session.quickLookFiles(startingAt: item) else { return }
+            quickLookURLs = all
+            quickLookURL = first
         }
+    }
+
+    /// Right-click acts on the selection if the photo is part of it, otherwise on that photo alone.
+    @ViewBuilder private func menu(for item: PhotoItem) -> some View {
+        let ids = session.selection.contains(item.id) ? session.selection : [item.id]
+        let ready = session.readyItems.filter { ids.contains($0.id) }
+        let onDisk = session.items.filter { ids.contains($0.id) && $0.state != .added }
+        Button("Quick Look") { quickLook(item) }
+            .disabled(item.prepared == nil)
+        Divider()
+        Button(ready.count == 1 ? "Add to Photos" : "Add \(ready.count) to Photos") { session.addToPhotos(ids) }
+            .disabled(ready.isEmpty || session.isAdding || session.isScanning)
+        Button("Show in Finder") { session.revealInFinder(ids) }
+            .disabled(onDisk.isEmpty)
+        Divider()
+        Button("Rotate Left") { session.rotate(ids, clockwiseQuarterTurns: 3) }.disabled(ready.isEmpty)
+        Button("Rotate Right") { session.rotate(ids, clockwiseQuarterTurns: 1) }.disabled(ready.isEmpty)
+        Divider()
+        Button(ids.count == 1 ? "Remove" : "Remove \(ids.count) Photos", role: .destructive) { session.remove(ids) }
     }
 
     private func select(_ item: PhotoItem) {
@@ -221,6 +286,8 @@ struct PhotoGrid: View {
     private var dragSelection: some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named("grid"))
             .onChanged { g in
+                // A drag that starts on a photo moves the photo(s) out; only empty space draws a rectangle.
+                if dragRect == nil, frames.values.contains(where: { $0.contains(g.startLocation) }) { return }
                 if dragRect == nil {
                     let flags = NSEvent.modifierFlags
                     selectionBeforeDrag = flags.contains(.command) || flags.contains(.shift) ? session.selection : []
@@ -240,6 +307,8 @@ struct PhotoCell: View {
     let flags: [String]
     let selected: Bool
     var size: Double = 170
+    /// The thumbnail fades in the first time it's shown (not again when scrolled back into view).
+    @State private var revealed = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -247,7 +316,15 @@ struct PhotoCell: View {
                 if let thumb = item.thumbnail {
                     Image(nsImage: thumb).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .saturation(item.state == .added ? 0.25 : 1)
+                        .opacity((item.state == .added ? 0.45 : 1) * (revealed || item.thumbnailShown ? 1 : 0))
+                        .animation(.easeIn(duration: 0.6), value: item.state == .added)
                         .padding(3)
+                        .onAppear {
+                            guard !item.thumbnailShown else { return }
+                            item.thumbnailShown = true
+                            withAnimation(.easeIn(duration: 0.4)) { revealed = true }
+                        }
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(selected ? Color.accentColor : .clear, lineWidth: 3))
                 } else if case .failed(let why) = item.state {
                     Label(why, systemImage: "xmark.octagon").font(.caption).padding()
@@ -257,13 +334,13 @@ struct PhotoCell: View {
                 if item.state == .added {
                     Image(systemName: "checkmark.circle.fill").font(.largeTitle)
                         .foregroundStyle(.white, .green).shadow(radius: 3)
+                        .transition(.opacity.animation(.easeIn(duration: 0.4)))
                 } else if item.state == .adding {
                     ProgressView()
                 }
             }
             .frame(height: size * 0.85)
             .contentShape(Rectangle())
-            .opacity(item.state == .added ? 0.6 : 1)
 
             if item.state == .ready && !flags.isEmpty {
                 Text(flags.joined(separator: " · "))
@@ -272,172 +349,6 @@ struct PhotoCell: View {
                 Text(item.backText.isEmpty ? "Ready" : item.backText).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
         }
-    }
-}
-
-// MARK: Review
-
-struct Inspector: View {
-    @Bindable var session: ScanSession
-
-    var body: some View {
-        if let item = session.selectedItems.first, session.selectedItems.count == 1, item.state == .processing {
-            VStack(spacing: 8) {
-                ProgressView()
-                Text("Processing…").foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let item = session.selectedItems.first, session.selectedItems.count == 1 {
-            ItemInspector(session: session, item: item)
-        } else if session.selectedItems.count > 1 {
-            MultiInspector(session: session, items: session.selectedItems)
-        } else {
-            Text("Select a photo to review it.").foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-}
-
-struct ItemInspector: View {
-    @Bindable var session: ScanSession
-    @Bindable var item: PhotoItem
-    @State private var year = ""
-    @State private var month = ""
-    @State private var day = ""
-    @State private var time = ""
-    @State private var quickLookURL: URL?
-
-    private func quickLook(back: Bool) {
-        Task { quickLookURL = await item.previewFile(back: back) }
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                if let thumb = item.thumbnail {
-                    Image(nsImage: thumb).resizable().scaledToFit().frame(maxHeight: 260)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onTapGesture { quickLook(back: false) }
-                        .help("Click to view full size")
-                }
-                HStack {
-                    Button("Rotate Left", systemImage: "rotate.left") { item.rotate(clockwiseQuarterTurns: 3) }
-                    Button("Rotate Right", systemImage: "rotate.right") { item.rotate(clockwiseQuarterTurns: 1) }
-                    Spacer()
-                    Button("Remove", systemImage: "trash", role: .destructive) { session.remove([item.id]) }
-                }
-                .labelStyle(.iconOnly)
-                .disabled(item.state != .ready)
-                let flags = item.flags(batchDate: session.batchDate ?? .unknown)
-                if !flags.isEmpty {
-                    Label(flags.joined(separator: " · "), systemImage: "flag.fill").foregroundStyle(.orange).font(.caption)
-                }
-            }
-
-            if item.settings.readBacks {
-                Section {
-                    if let back = item.backThumbnail {
-                        Image(nsImage: back).resizable().scaledToFit().frame(maxHeight: 200)
-                            .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
-                            .onTapGesture { quickLook(back: true) }
-                            .help("Click to view full size")
-                    }
-                } header: {
-                    HStack {
-                        Text("Back")
-                        Spacer()
-                        Toggle("Import back", isOn: $item.importBack)
-                            .toggleStyle(.switch).controlSize(.mini).font(.caption)
-                            .disabled(item.backThumbnail == nil)
-                            .help("Also add the back to Photos, as its own photo")
-                    }
-                }
-                if item.settings.readBacks {
-                Section {
-                    // Only the user's own edits count as checked (not the suggestion being filled in).
-                    TextField("Text from the back", text: Binding(
-                        get: { item.backText },
-                        set: { item.backText = $0; item.backChecked = true }),
-                              prompt: Text("Text from the back"), axis: .vertical)
-                        .lineLimit(1...4)
-                    if !item.backAlternatives.isEmpty {
-                        HStack {
-                            Text("Also read:").font(.caption).foregroundStyle(.secondary)
-                            ForEach(item.backAlternatives, id: \.self) { alt in
-                                Button(alt) { item.backText = alt; item.backChecked = true }.buttonStyle(.link).font(.caption)
-                            }
-                        }
-                    }
-                    switch item.backResult {
-                    case .blank?: Text("Nothing written on the back.").font(.caption).foregroundStyle(.secondary)
-                    case .unreadable?: Text("Writing found, but it couldn't be read. Type it in, or leave it empty.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    case .suggestion?:
-                        if !item.backChecked {
-                            Button("Text is correct") { item.backChecked = true }
-                        }
-                    case nil: EmptyView()
-                    }
-                }
-                }
-            }
-
-            Section("Date for this photo") {
-                Toggle("Use batch date", isOn: Binding(
-                    get: { item.dateOverride == nil },
-                    set: { useBatch in
-                        item.dateOverride = useBatch ? nil : (session.batchDate ?? .unknown)
-                        item.timeOverride = useBatch ? nil : session.batchTime
-                        loadDateFields()
-                    }))
-                if item.dateOverride != nil {
-                    DateFields(year: $year, month: $month, day: $day, time: $time)
-                        .onChange(of: [year, month, day, time]) { saveDateFields() }
-                    let note = dateNote(date: PhotoDate(year: year, month: month, day: day), timeText: time)
-                    Text(note.text).font(.caption).foregroundStyle(note.isError ? .red : .secondary)
-                }
-            }
-
-            Section("Caption and keywords for this photo") {
-                TextField("Caption", text: Binding(
-                    get: { item.captionOverride ?? "" },
-                    set: { item.captionOverride = $0.isEmpty ? nil : $0 }),
-                          prompt: Text(session.caption.isEmpty ? "Caption (batch has none)" : "Batch: \(session.caption)"), axis: .vertical)
-                    .lineLimit(1...4).labelsHidden()
-                TextField("Keywords", text: Binding(
-                    get: { item.extraKeywords.joined(separator: ", ") },
-                    set: { item.extraKeywords = ScanSession.keywordList($0) }),
-                          prompt: Text("Extra keywords, separated by commas"))
-                    .labelsHidden()
-                Text("Empty caption: the batch caption is used. Batch keywords are always added.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("Will be saved with") {
-                let meta = session.metadata(for: item)
-                LabeledContent("Caption", value: meta.caption.isEmpty ? "—" : meta.caption)
-                LabeledContent("Keywords", value: meta.allKeywords.joined(separator: ", "))
-                if item.importBack {
-                    LabeledContent("Back", value: "Added as a second photo (keyword photo-back)")
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .quickLookPreview($quickLookURL)
-        .onAppear(perform: loadDateFields)
-        .onChange(of: item.id) { loadDateFields() }
-    }
-
-    private func loadDateFields() {
-        (year, month, day) = dateFieldTexts(item.dateOverride)
-        time = item.timeOverride?.text ?? ""
-    }
-
-    private func saveDateFields() {
-        if let d = PhotoDate(year: year, month: month, day: day) { item.dateOverride = d }
-        item.timeOverride = PhotoTime(time)
     }
 }
 
@@ -465,5 +376,31 @@ struct ThumbnailSizeSlider: View {
             Image(systemName: "photo").font(.body).foregroundStyle(.secondary)
         }
         .help("Thumbnail size (or pinch)")
+    }
+}
+
+extension View {
+    /// Drag a photo out of the grid; on macOS 26 a drag takes the whole selection along.
+    @ViewBuilder func photoDrag(_ id: PhotoItem.ID, session: ScanSession) -> some View {
+        if #available(macOS 26, *) {
+            self.draggable(containerItemID: id)
+        } else {
+            if let photo = session.dragged(id) { self.draggable(photo) } else { self }
+        }
+    }
+
+    @ViewBuilder func photoDragContainer(session: ScanSession) -> some View {
+        if #available(macOS 26, *) {
+            self.dragContainer(for: DraggedPhoto.self) { ids in
+                // Dragging a selected photo takes the selection; any other photo goes alone.
+                let all = ids.contains(where: session.selection.contains) ? Array(session.selection) + ids : ids
+                var seen = Set<UUID>()
+                return session.items.map(\.id).filter { all.contains($0) && seen.insert($0).inserted }
+                    .compactMap { session.dragged($0) }
+            }
+            .dragContainerSelection(Array(session.selection))
+        } else {
+            self
+        }
     }
 }

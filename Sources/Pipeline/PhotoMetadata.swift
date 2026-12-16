@@ -25,7 +25,7 @@ public enum Season: String, Sendable, CaseIterable {
 }
 
 /// What is known about when a photo was taken.
-public enum PhotoDate: Sendable, Equatable {
+public enum PhotoDate: Sendable, Equatable, Hashable {
     case day(year: Int, month: Int, day: Int)
     case month(year: Int, month: Int)
     case season(year: Int, Season)
@@ -168,6 +168,21 @@ public struct PhotoTime: Sendable, Equatable {
     public var text: String { String(format: "%02d:%02d", hour, minute) }
 }
 
+/// Where a photo was taken: a place name (for showing) and its coordinates (written as GPS).
+public struct PhotoLocation: Sendable, Equatable, Hashable, Codable {
+    public var name: String
+    public var latitude: Double
+    public var longitude: Double
+    public init(name: String, latitude: Double, longitude: Double) {
+        self.name = name; self.latitude = latitude; self.longitude = longitude
+    }
+
+    var gpsProperties: [CFString: Any] {
+        [kCGImagePropertyGPSLatitude: abs(latitude), kCGImagePropertyGPSLatitudeRef: latitude >= 0 ? "N" : "S",
+         kCGImagePropertyGPSLongitude: abs(longitude), kCGImagePropertyGPSLongitudeRef: longitude >= 0 ? "E" : "W"]
+    }
+}
+
 /// Text that goes into the file for Photos to pick up on import
 /// (tested: add-only PhotoKit keeps IPTC caption, keywords, title and EXIF date).
 public struct PhotoMetadata: Sendable, Equatable {
@@ -177,10 +192,14 @@ public struct PhotoMetadata: Sendable, Equatable {
     public var title: String?
     /// Used with any known date; without one the scan time is written anyway.
     public var time: PhotoTime?
+    /// Written as EXIF GPS, which Photos shows on its map.
+    public var location: PhotoLocation?
 
-    public init(date: PhotoDate = .unknown, time: PhotoTime? = nil, caption: String = "", keywords: [String] = [], title: String? = nil) {
+    public init(date: PhotoDate = .unknown, time: PhotoTime? = nil, location: PhotoLocation? = nil,
+                caption: String = "", keywords: [String] = [], title: String? = nil) {
         self.date = date
         self.time = time
+        self.location = location
         self.caption = caption
         self.keywords = keywords
         self.title = title
@@ -200,7 +219,10 @@ public struct PhotoMetadata: Sendable, Equatable {
         let exifDate = date.exifString(scanDate: scanDate, time: time)
         var tiff: [CFString: Any] = [kCGImagePropertyTIFFSoftware: "open_scanner"]
         if !caption.isEmpty { tiff[kCGImagePropertyTIFFImageDescription] = caption }
-        return [
+        if let location {
+            iptc[kCGImagePropertyIPTCSubLocation] = location.name
+        }
+        var props: [CFString: Any] = [
             kCGImagePropertyIPTCDictionary: iptc,
             kCGImagePropertyExifDictionary: [
                 kCGImagePropertyExifDateTimeOriginal: exifDate,
@@ -208,5 +230,7 @@ public struct PhotoMetadata: Sendable, Equatable {
             ],
             kCGImagePropertyTIFFDictionary: tiff,
         ]
+        if let location { props[kCGImagePropertyGPSDictionary] = location.gpsProperties }
+        return props
     }
 }

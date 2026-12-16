@@ -7,6 +7,10 @@ import Foundation
 /// the pixels 3 columns either side. JPEG's own 16-pixel block pattern is measured and ignored.
 /// Streak columns (runs of at most `maxWidth`) are filled in from the columns beside them; at 600 dpi
 /// that is invisible, so a false alarm does no harm.
+///
+/// When the scanner straightens a crooked photo, it turns the line with it: the line then runs slightly
+/// slanted. `slantedCandidates` finds those, and the image is sheared row by row (whole pixels, so nothing is
+/// resampled) until the line is straight, cleaned the same way, and sheared back.
 public enum StreakFilter {
     public struct Streak: Equatable, Sendable {
         public let x: Int        // first column
@@ -106,8 +110,132 @@ public enum StreakFilter {
     /// clean columns either side (2 px outside the line), per colour and per brightness band, and the typical
     /// difference for that band is subtracted.
     public static func apply(_ img: RGBImage) -> (RGBImage, [Streak]) {
-        let streaks = detect(img)
-        guard !streaks.isEmpty else { return (img, []) }
+        let straight = detect(img)
+        var out = remove(straight, from: img)
+        var found = straight
+        let h = Double(img.height)
+        for c in slantedCandidates(out) {
+            // Work on a strip around the line. Fine-tune the slope (quarter pixels over the height): the right
+            // one gives the narrowest, strongest line.
+            let x0 = max(0, c.x - stripHalfWidth), width = min(img.width - x0, 2 * stripHalfWidth)
+            var best: (slope: Double, strip: RGBImage, streaks: [Streak], score: Double)?
+            for delta in [-0.5, -0.25, 0, 0.25, 0.5] {
+                let slope = c.slope + delta / h
+                let strip = shear(out, slope: slope, from: x0, width: width)
+                // Many more paths are searched than for straight lines, so a slanted line must be clearer.
+                let streaks = detect(strip).filter { abs($0.x + x0 - c.x) <= 4 && $0.strength >= slantedMinimumStrength }
+                guard let s = streaks.max(by: { $0.strength < $1.strength }) else { continue }
+                let score = s.strength / Double(s.width)
+                if score > best?.score ?? 0 { best = (slope, strip, streaks, score) }
+            }
+            guard let best else { continue }
+            out = unshear(remove(best.streaks, from: best.strip), into: out, slope: best.slope, from: x0)
+            found += best.streaks.map { Streak(x: $0.x + x0, width: $0.width, strength: $0.strength) }
+        }
+        return (out, found)
+    }
+
+    static let stripHalfWidth = 64
+    static let slantedMinimumStrength = 3.0
+
+    /// Steepest slant looked for, in columns per row (about 3°; the scanner corrects small skews only).
+    static let maxSlope = 0.05
+
+    /// Possible slanted lines: a line search (Hough) over a cheap per-pixel "thin line" response.
+    /// Returns the column where each line starts (row 0) and its slope; detect() confirms them afterwards.
+    static func slantedCandidates(_ img: RGBImage) -> [(x: Int, slope: Double)] {
+        let w = img.width, h = img.height
+        guard w > 64, h > 256 else { return [] }
+        // Response averaged over blocks of rows: lighter or darker than both sides, where both sides match.
+        let block = 16, step = 4
+        let blocks = h / block
+        var profile = [Float](repeating: 0, count: blocks * w)
+        img.pixels.withUnsafeBufferPointer { px in
+            for b in 0..<blocks {
+                for y in stride(from: b * block, to: b * block + block, by: step) {
+                    let row = y * w
+                    for x in 3..<(w - 3) {
+                        func v(_ xx: Int) -> Float {
+                            let i = (row + xx) * 4
+                            return (Float(px[i]) + Float(px[i + 1]) + Float(px[i + 2])) / 3
+                        }
+                        let l = v(x - 3), r = v(x + 3)
+                        guard abs(l - r) < 6 else { continue }
+                        profile[b * w + x] += max(-8, min(8, v(x) - (l + r) / 2)) / Float(block / step)
+                    }
+                }
+            }
+        }
+        // Sum along every slanted path; slopes 1 px apart over the height, leaving out near-vertical ones
+        // (the straight search covers those).
+        let margin = w / 25
+        let maxShift = Int(maxSlope * Double(h))
+        var best: [(x: Int, slope: Double, mean: Float)] = []
+        profile.withUnsafeBufferPointer { p in
+            var acc = [Float](repeating: 0, count: w)
+            var count = [Float](repeating: 0, count: w)
+            for half in (-2 * maxShift)...(2 * maxShift) where abs(half) >= 6 {
+                let slope = Double(half) / 2 / Double(h)
+                for i in 0..<w { acc[i] = 0; count[i] = 0 }
+                for b in 0..<blocks {
+                    let shift = Int((slope * Double(b * block + block / 2)).rounded())
+                    let lo = max(margin, margin - shift), hi = min(w - margin, w - margin - shift)
+                    guard lo < hi else { continue }
+                    let base = b * w + shift
+                    for x in lo..<hi { acc[x] += p[base + x]; count[x] += 1 }
+                }
+                for x in margin..<(w - margin) where count[x] >= Float(blocks) * 0.8 {
+                    let mean = acc[x] / count[x]
+                    if abs(mean) >= 1.2 { best.append((x, slope, mean)) }
+                }
+            }
+        }
+        // Strongest first; one candidate per line (neighbouring columns and slopes are the same line).
+        var picked: [(x: Int, slope: Double, mean: Float)] = []
+        for c in best.sorted(by: { abs($0.mean) > abs($1.mean) }) {
+            if picked.count >= 4 { break }
+            if picked.contains(where: { abs($0.x - c.x) <= 8 && abs($0.slope - c.slope) * Double(h) <= 8 }) { continue }
+            picked.append(c)
+        }
+        return picked.map { ($0.x, $0.slope) }
+    }
+
+    /// A strip of `width` columns starting at `x0`, with row y moved left by slope·y, so a line along that
+    /// slope becomes a column. Outside the picture: edge pixels.
+    static func shear(_ img: RGBImage, slope: Double, from x0: Int, width: Int) -> RGBImage {
+        let w = img.width, h = img.height
+        var out = [UInt8](repeating: 0, count: width * h * 4)
+        img.pixels.withUnsafeBufferPointer { src in
+            for y in 0..<h {
+                let shift = Int((slope * Double(y)).rounded())
+                for x in 0..<width {
+                    let sx = max(0, min(w - 1, x0 + x + shift))
+                    for c in 0..<4 { out[(y * width + x) * 4 + c] = src[(y * w + sx) * 4 + c] }
+                }
+            }
+        }
+        return RGBImage(width: width, height: h, pixels: out)
+    }
+
+    /// Writes a sheared strip back where it came from (only pixels that came from the picture).
+    static func unshear(_ strip: RGBImage, into original: RGBImage, slope: Double, from x0: Int) -> RGBImage {
+        let w = original.width, h = original.height, width = strip.width
+        var out = original
+        out.pixels.withUnsafeMutableBufferPointer { dst in
+            for y in 0..<h {
+                let shift = Int((slope * Double(y)).rounded())
+                for x in 0..<width {
+                    let ox = x0 + x + shift
+                    guard ox >= 0, ox < w else { continue }
+                    for c in 0..<4 { dst[(y * w + ox) * 4 + c] = strip.pixels[(y * width + x) * 4 + c] }
+                }
+            }
+        }
+        return out
+    }
+
+    static func remove(_ streaks: [Streak], from img: RGBImage) -> RGBImage {
+        guard !streaks.isEmpty else { return img }
         var out = img
         let w = img.width, h = img.height
         let bands = 8
@@ -146,6 +274,6 @@ public enum StreakFilter {
                 }
             }
         }
-        return (out, streaks)
+        return out
     }
 }

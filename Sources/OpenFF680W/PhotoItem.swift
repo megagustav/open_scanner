@@ -32,12 +32,26 @@ final class PhotoItem: Identifiable {
     var backChecked = false
     /// Date for this photo only; nil means "use the batch date".
     var dateOverride: PhotoDate?
+    /// A date found printed on the photo (and used as `dateOverride`).
+    var detectedDate: DateDetector.Found?
+    /// The printed date is still being read (in the background, while scanning goes on).
+    var readingDate = false
+    @ObservationIgnored var dateTask: Task<Void, Never>?
+    /// The grid has shown (and faded in) the thumbnail.
+    @ObservationIgnored var thumbnailShown = false
+    /// False while a detected date had to be guessed and nobody has looked at it.
+    var dateChecked = true
     /// Time for this photo; only used together with `dateOverride`.
     var timeOverride: PhotoTime?
     /// Caption for this photo instead of the batch caption; nil means "use the batch caption".
     var captionOverride: String?
     /// Keywords for this photo on top of the batch keywords.
     var extraKeywords: [String] = []
+    /// Batch keywords taken off this photo.
+    var removedKeywords: [String] = []
+    /// True when this photo has its own location (`locationOverride`, which may be none) instead of the batch's.
+    var ownLocation = false
+    var locationOverride: PhotoLocation?
     /// Also add the back to Photos, as its own photo next to the front.
     var importBack = false
 
@@ -60,6 +74,15 @@ final class PhotoItem: Identifiable {
             backAlternatives = alternatives
         }
         state = .ready
+    }
+
+    /// A date printed on the photo becomes its own date, unless one was set for it meanwhile.
+    func applyDetected(_ found: DateDetector.Found?) {
+        readingDate = false
+        guard let found, dateOverride == nil else { return }
+        detectedDate = found
+        dateOverride = found.date
+        dateChecked = found.certain
     }
 
     /// Writes a full-size JPEG of the picture or the back for Quick Look, and returns its file.
@@ -87,6 +110,7 @@ final class PhotoItem: Identifiable {
         if backResult == .unreadable && backText.isEmpty { f.append("Back unreadable") }
         if case .suggestion? = backResult, !backChecked { f.append("Check back text") }
         if (dateOverride ?? batchDate) == .unknown { f.append("No date") }
+        if detectedDate != nil && dateOverride == detectedDate?.date && !dateChecked { f.append("Check date") }
         return f
     }
 }

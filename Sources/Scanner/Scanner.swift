@@ -94,4 +94,15 @@ public final class FastFotoScanner: @unchecked Sendable {
 
     /// Stops a running scan from another thread; `scan` then throws `.cancelled`.
     public func cancel() { sc_cancel(handle) }
+
+    /// The scanner's own check of its glass after a scan: true when it saw dirt, nil when it can't tell.
+    public var glassIsDirty: Bool? {
+        switch sc_glass_dirty(handle) { case 1: true; case 0: false; default: nil }
+    }
+
+    /// 0 off, 1 low, 2 normal; nil if unknown. With "off" the scanner never reports dirt.
+    public var glassDirtSensitivity: Int? {
+        let v = sc_glass_dirt_sensitivity(handle)
+        return v < 0 ? nil : Int(v)
+    }
 }

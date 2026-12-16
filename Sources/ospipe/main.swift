@@ -1,6 +1,7 @@
 // ospipe: run the processing chain on saved scans (no scanner needed).
 //   ospipe SIDE_A.jpg [SIDE_B.jpg] OUTDIR [--date 1998-07] [--caption TEXT] [--no-back] [--raw | --no-rotate --no-line-filter --quality 80|90|100]
 import Foundation
+import ImageIO
 import Pipeline
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -14,6 +15,39 @@ var args = Array(CommandLine.arguments.dropFirst())
     guard let i = args.firstIndex(of: name) else { return false }
     args.remove(at: i)
     return true
+}
+
+// ospipe --streaks FILE...: list the thin lines the line filter finds (straight and slanted), and the time it takes.
+if args.first == "--streaks" {
+    for path in args.dropFirst() {
+        guard let data = FileManager.default.contents(atPath: path), let img = try? RGBImage(data: data) else { continue }
+        let t = Date()
+        let (_, found) = StreakFilter.apply(img)
+        print(String(format: "%@  %dx%d  %.2f s  ", path, img.width, img.height, Date().timeIntervalSince(t)) + found.map { "x\($0.x) w\($0.width) s\(String(format: "%.1f", $0.strength))" }.joined(separator: ", "))
+    }
+    exit(0)
+}
+
+// ospipe --imprint FILE: the 7-segment rows read on a front, every way up (debugging).
+if args.first == "--imprint", args.count == 2 {
+    let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
+    let (hit, share) = DateDetector.imprintPixels(img)
+    print("imprint-coloured share", share)
+    for r in SevenSegment.read(mask: hit, width: img.width, height: img.height) { print(r.text, "variants:", r.variants) }
+    print("front:", DateDetector.front(img) as Any)
+    exit(0)
+}
+
+// ospipe --dates FILE...: dates found printed on each image (front imprint and back), and the time it takes.
+if args.first == "--dates" {
+    for path in args.dropFirst() {
+        guard let data = FileManager.default.contents(atPath: path), let img = try? RGBImage(data: data) else { continue }
+        let t = Date()
+        let front = DateDetector.front(img), back = DateDetector.back(img)
+        func show(_ f: DateDetector.Found?) -> String { f.map { "\($0.date) from “\($0.text)”\($0.certain ? "" : " (guess)")" } ?? "—" }
+        print(String(format: "%@  %.2f s  front: %@  back: %@", path, Date().timeIntervalSince(t), show(front), show(back)))
+    }
+    exit(0)
 }
 
 var options = Pipeline.Options()

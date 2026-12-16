@@ -11,6 +11,7 @@ enum SettingKey {
     static let autoRotate = "autoRotate"
     static let removeLines = "removeLines"
     static let readBacks = "readBacks"
+    static let detectDates = "detectDates"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -20,6 +21,7 @@ enum SettingKey {
             autoRotate: true,
             removeLines: true,
             readBacks: true,
+            detectDates: false,
         ])
     }
 }
@@ -32,6 +34,7 @@ struct ScanSettings: Sendable {
     var autoRotate: Bool
     var removeLines: Bool
     var readBacks: Bool
+    var detectDates: Bool
 
     static func current() -> ScanSettings {
         let d = UserDefaults.standard
@@ -42,7 +45,8 @@ struct ScanSettings: Sendable {
             skewCorrection: d.bool(forKey: SettingKey.skewCorrection),
             autoRotate: d.bool(forKey: SettingKey.autoRotate),
             removeLines: d.bool(forKey: SettingKey.removeLines),
-            readBacks: d.bool(forKey: SettingKey.readBacks))
+            readBacks: d.bool(forKey: SettingKey.readBacks),
+            detectDates: d.bool(forKey: SettingKey.detectDates))
     }
 
     /// Raw output is the scanner's own image: no straightening either.

@@ -1,28 +1,91 @@
 import Pipeline
 import SwiftUI
 
-/// Year / Month / Day on one row and an optional time below, sized so nothing is cut off:
-/// the year is always 4 digits, a month can be a long name ("September", "Frühling"), a day is 1–2 digits.
+/// Day / Month / Year (in the order the system uses) with a calendar, and an optional time with a clock.
+/// Sized so nothing is cut off: a year is 4 digits, a month can be a long name ("September", "Frühling"), a day 1–2 digits.
 struct DateFields: View {
     @Binding var year: String
     @Binding var month: String
     @Binding var day: String
     @Binding var time: String
+    @State private var showCalendar = false
+    @State private var showClock = false
+
+    enum Part { case day, month, year }
+
+    /// The order of day, month and year in this Mac's date format.
+    static let order: [Part] = {
+        let f = DateFormatter.dateFormat(fromTemplate: "yMMMMd", options: 0, locale: .current) ?? "d MMMM y"
+        func at(_ c: Character) -> Int { f.firstIndex(of: c).map { f.distance(from: f.startIndex, to: $0) } ?? 99 }
+        return [(Part.day, at("d")), (.month, at("M")), (.year, at("y"))].sorted { $0.1 < $1.1 }.map(\.0)
+    }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                TextField("Year", text: $year, prompt: Text("Year")).frame(width: 54)
-                TextField("Month", text: $month, prompt: Text("Month")).frame(width: 100)
-                TextField("Day", text: $day, prompt: Text("Day")).frame(width: 38)
+                ForEach(Self.order, id: \.self) { part in
+                    switch part {
+                    case .day: TextField("Day", text: $day, prompt: Text("Day")).frame(width: 38)
+                    case .month: TextField("Month", text: $month, prompt: Text("Month")).frame(width: 84)
+                    case .year: TextField("Year", text: $year, prompt: Text("Year")).frame(width: 52)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button("Choose a date", systemImage: "calendar") { showCalendar = true }
+                    .popover(isPresented: $showCalendar, arrowEdge: .bottom) {
+                        // The field on top makes it quick to jump years back; the calendar picks the day.
+                        VStack(spacing: 8) {
+                            DatePicker("Date", selection: pickedDate, displayedComponents: .date)
+                                .datePickerStyle(.stepperField)
+                            DatePicker("Date", selection: pickedDate, displayedComponents: .date)
+                                .datePickerStyle(.graphical)
+                        }
+                        .labelsHidden().padding()
+                    }
             }
             HStack(spacing: 8) {
-                TextField("Time", text: $time, prompt: Text("Time")).frame(width: 54)
-                Text("if known, e.g. 14:30").font(.caption).foregroundStyle(.secondary)
+                TextField("Time", text: $time, prompt: Text("Time")).frame(width: 52)
+                Spacer(minLength: 0)
+                Button("Choose a time", systemImage: "clock") { showClock = true }
+                    .popover(isPresented: $showClock, arrowEdge: .bottom) {
+                        DatePicker("Time", selection: pickedTime, displayedComponents: .hourAndMinute)
+                            .datePickerStyle(.graphical).labelsHidden().padding()
+                    }
             }
         }
         .labelsHidden()
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
         .monospacedDigit()
+    }
+
+    /// The calendar shows the typed date (or today) and fills in all three fields.
+    private var pickedDate: Binding<Date> {
+        Binding(get: {
+            let cal = Calendar.current
+            switch PhotoDate(year: year, month: month, day: day) {
+            case let .day(y, m, d)?: return cal.date(from: DateComponents(year: y, month: m, day: d)) ?? Date()
+            case let .month(y, m)?: return cal.date(from: DateComponents(year: y, month: m, day: 1)) ?? Date()
+            case let .season(y, s)?: return cal.date(from: DateComponents(year: y, month: s.middleMonth, day: 1)) ?? Date()
+            case let .year(y)?: return cal.date(from: DateComponents(year: y, month: 1, day: 1)) ?? Date()
+            default: return Date()
+            }
+        }, set: { date in
+            let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+            year = String(c.year ?? 2000)
+            month = monthName(c.month ?? 1)
+            day = String(c.day ?? 1)
+        })
+    }
+
+    private var pickedTime: Binding<Date> {
+        Binding(get: {
+            let t = PhotoTime(time) ?? PhotoTime(hour: 12)
+            return Calendar.current.date(bySettingHour: t?.hour ?? 12, minute: t?.minute ?? 0, second: 0, of: Date()) ?? Date()
+        }, set: { date in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+            time = String(format: "%02d:%02d", c.hour ?? 12, c.minute ?? 0)
+        })
     }
 }
 
@@ -56,3 +119,81 @@ func dateFieldTexts(_ date: PhotoDate?) -> (year: String, month: String, day: St
 }
 
 func monthName(_ m: Int) -> String { DateFormatter().monthSymbols[max(0, min(11, m - 1))] }
+
+// MARK: Shared panel parts (left column, single photo, several photos)
+
+/// Caption over keywords, the same in all three panels.
+struct CaptionKeywordFields: View {
+    @Binding var caption: String
+    @Binding var keywords: String
+    var captionPrompt: String
+    var keywordsPrompt: String
+
+    var body: some View {
+        TextField("Caption", text: $caption, prompt: Text(captionPrompt), axis: .vertical)
+            .lineLimit(2...4).labelsHidden()
+        TextField("Keywords", text: $keywords, prompt: Text(keywordsPrompt)).labelsHidden()
+    }
+}
+
+/// A small grey (or red) explanation under fields.
+struct NoteText: View {
+    let text: String
+    var isError = false
+    init(_ text: String, isError: Bool = false) { self.text = text; self.isError = isError }
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(isError ? .red : .secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A section title with a small switch on the right.
+struct SectionHeaderToggle: View {
+    let title: String
+    let toggle: String
+    @Binding var isOn: Bool
+    var help = ""
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Toggle(toggle, isOn: $isOn).toggleStyle(.switch).controlSize(.small).labelsHidden().help(help)
+        }
+    }
+}
+
+/// The picture area at the top of the inspector. Always the same height, so the buttons below don't move
+/// between portrait and landscape photos.
+struct PreviewBox<Content: View>: View {
+    var height: CGFloat = 230
+    @ViewBuilder var content: Content
+    var body: some View {
+        content.frame(maxWidth: .infinity).frame(height: height)
+    }
+}
+
+/// Rotate and remove, below the preview.
+struct PhotoActions: View {
+    let rotate: (Int) -> Void
+    let remove: () -> Void
+    var body: some View {
+        HStack {
+            Button("Rotate Left", systemImage: "rotate.left") { rotate(3) }
+            Button("Rotate Right", systemImage: "rotate.right") { rotate(1) }
+            Spacer()
+            Button("Remove", systemImage: "trash", role: .destructive, action: remove)
+        }
+        .labelStyle(.iconOnly)
+    }
+}
+
+extension View {
+    /// A side column: its title above the grouped form.
+    func panel(_ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.title3.weight(.semibold))
+                .padding(.horizontal, 20).padding(.top, 14)
+            self
+        }
+    }
+}

@@ -19,6 +19,7 @@ public enum Pipeline {
     public struct Options: Sendable {
         public var output = Output.optimised
         public var readBack = true
+        /// Look for a date printed on the front (camera imprint) or back (lab print, written date).
         // Optimised output only:
         public var autoRotate = true
         /// Remove the scanner's fine horizontal lines (notch filter).
@@ -118,6 +119,14 @@ public enum Pipeline {
                         originalBackJPEG: optimised ? nil : (pictureIndex == 0 ? sideB : sideA),
                         quarterTurns: turns, back: back, backResult: backResult,
                         lineSpacing: spacing, flags: flags, seconds: Date().timeIntervalSince(start))
+    }
+
+    /// A date printed on the photo. Separate from `prepare` so it can run while the next photo is scanned.
+    /// The front's imprint is when the photo was taken and wins; the back's date is usually when it was printed.
+    public static func detectDate(_ prepared: Prepared, options: Options = Options()) -> DateDetector.Found? {
+        // The picture is the right way up when the faces told us which way that is.
+        let upright = options.autoRotate && !prepared.flags.contains(.checkRotation)
+        return DateDetector.front(prepared.picture, upright: upright) ?? prepared.back.flatMap(DateDetector.back)
     }
 
     /// The file to add to Photos (HEIC for optimised, JPEG for raw; see `Output.fileExtension`).

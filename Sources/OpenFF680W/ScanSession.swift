@@ -1,7 +1,10 @@
+import AppKit
 import Foundation
 import Photos
 import Pipeline
 import Scanner
+import CoreTransferable
+import UniformTypeIdentifiers
 
 /// Processes one photo at a time; the pipeline already uses all cores inside each step.
 actor Processor {
@@ -20,6 +23,7 @@ final class ScanSession {
     var month = ""
     var day = ""
     var time = ""
+    var location: PhotoLocation?
     var caption = ""
     var keywords = ""
 
@@ -40,6 +44,9 @@ final class ScanSession {
     }
     /// Stays in the footer until dismissed.
     var error: String?
+    /// The scanner reported dirt on its glass after the last scan.
+    var glassDirty = false
+    var showCleaningHelp = false
 
     private var scanner: FastFotoScanner?
     private let processor = Processor()
@@ -60,11 +67,47 @@ final class ScanSession {
     var batchTimeValid: Bool { time.trimmingCharacters(in: .whitespaces).isEmpty || batchTime != nil }
 
     var selectedItems: [PhotoItem] { items.filter { selection.contains($0.id) } }
+    /// Photos for Quick Look and where to start: the selection if several are selected, otherwise every photo.
+    func quickLookFiles(startingAt start: PhotoItem, back: Bool = false) async -> (URL, [URL])? {
+        let pool = selection.count > 1 && selection.contains(start.id) ? selectedItems : items
+        let list = back ? [start] : pool.filter { $0.prepared != nil }
+        // Write the preview files in parallel; most are already on disk after the first time.
+        let urls = await withTaskGroup(of: (Int, URL?).self) { group in
+            for (i, item) in list.enumerated() { group.addTask { (i, await item.previewFile(back: back)) } }
+            var found = [URL?](repeating: nil, count: list.count)
+            for await (i, u) in group { found[i] = u }
+            return found
+        }
+        guard let i = list.firstIndex(where: { $0.id == start.id }), let first = urls[i] else { return nil }
+        return (first, urls.compactMap { $0 })
+    }
+
+    /// Shows the scanner's original files for these photos in Finder.
+    func revealInFinder(_ ids: Set<PhotoItem.ID>) {
+        let files = items.filter { ids.contains($0.id) }
+            .map { $0.folder.appendingPathComponent("side-a.jpg") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        if !files.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(files) }
+    }
+
     /// Where a shift-click range starts.
     var selectionAnchor: PhotoItem.ID?
 
     func rotate(_ ids: Set<PhotoItem.ID>, clockwiseQuarterTurns turns: Int) {
         for item in items where ids.contains(item.id) && item.state == .ready { item.rotate(clockwiseQuarterTurns: turns) }
+    }
+
+    /// A photo's keywords as shown in its panel: the batch's (unless taken off) and its own.
+    func keywordText(for item: PhotoItem) -> String {
+        let batch = Self.keywordList(keywords).filter { !item.removedKeywords.contains($0) }
+        return (batch + item.extraKeywords.filter { !batch.contains($0) }).joined(separator: ", ")
+    }
+
+    /// Sets a photo's keywords from its panel: batch keywords left out are taken off, others are its own.
+    func setKeywords(_ text: String, for item: PhotoItem) {
+        let typed = Self.keywordList(text), batch = Self.keywordList(keywords)
+        item.removedKeywords = batch.filter { !typed.contains($0) }
+        item.extraKeywords = typed.filter { !batch.contains($0) }
     }
 
     /// Splits "a, b,c" into keywords.
@@ -95,6 +138,9 @@ final class ScanSession {
         let finish: @Sendable ((any Error)?) -> Void = { [weak self] e in
             Task { @MainActor in self?.finishScan(error: e) }
         }
+        let glass: @Sendable (Bool) -> Void = { [weak self] dirty in
+            Task { @MainActor in self?.glassDirty = dirty }
+        }
 
         Task.detached(priority: .userInitiated) {
             do {
@@ -112,6 +158,8 @@ final class ScanSession {
                 // A single side left over (should not happen with duplex) still gets processed.
                 for (_, rest) in sides { deliver(rest) }
                 finish(nil)
+                // Asked after the scan, as Epson's own app does; dirt shows up as lines along the feed.
+                if let dirty = scanner.glassIsDirty { glass(dirty) }
             } catch {
                 finish(error)
             }
@@ -159,9 +207,20 @@ final class ScanSession {
             do {
                 let p = try await processor.prepare(folder: folder, options: options)
                 item.apply(p)
+                if item.settings.detectDates { readDate(item, p, options: options) }
             } catch {
                 item.state = .failed("Could not process this photo.")
             }
+        }
+    }
+
+    /// Reads a printed date off to the side: the next photo is prepared meanwhile, and several photos'
+    /// dates are read at once on separate cores.
+    private func readDate(_ item: PhotoItem, _ p: Pipeline.Prepared, options: Pipeline.Options) {
+        item.readingDate = true
+        item.dateTask = Task {
+            let found = await Task.detached(priority: .utility) { Pipeline.detectDate(p, options: options) }.value
+            item.applyDetected(found)
         }
     }
 
@@ -214,13 +273,15 @@ final class ScanSession {
         let date = item.dateOverride ?? batchDate ?? .unknown
         let when = item.dateOverride != nil ? item.timeOverride : batchTime
         let text = [item.captionOverride ?? caption, item.backText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let extra = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return PhotoMetadata(date: date, time: when, caption: text.joined(separator: " — "),
-                             keywords: extra + item.extraKeywords + [item.scanBatch])
+        let batch = Self.keywordList(keywords).filter { !item.removedKeywords.contains($0) }
+        return PhotoMetadata(date: date, time: when, location: item.ownLocation ? item.locationOverride : location,
+                             caption: text.joined(separator: " — "),
+                             keywords: batch + item.extraKeywords + [item.scanBatch])
     }
 
-    func addToPhotos() {
-        let toAdd = readyItems
+    /// Adds the ready photos to Photos: all of them, or only `ids`.
+    func addToPhotos(_ ids: Set<PhotoItem.ID>? = nil) {
+        let toAdd = readyItems.filter { ids?.contains($0.id) ?? true }
         guard !toAdd.isEmpty, !isAdding else { return }
         guard batchDate != nil else { error = "The batch date isn't valid. Use year, year + month, or a full date."; return }
         guard batchTimeValid else { error = "The batch time isn't valid. Use for example 14:30, or leave it empty."; return }
@@ -236,6 +297,7 @@ final class ScanSession {
             for item in toAdd {
                 guard let prepared = item.prepared else { continue }
                 item.state = .adding
+                await item.dateTask?.value  // a printed date still being read goes in too
                 let meta = metadata(for: item)
                 let options = item.settings.pipelineOptions
                 do {
@@ -286,8 +348,37 @@ enum PhotosImporter {
     static func add(_ file: URL) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
-            options.shouldMoveFile = false
+            // Photos takes the file into its library; the app's scan folder is deleted right after.
+            options.shouldMoveFile = true
             PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: file, options: options)
         }
+    }
+}
+
+/// A photo dragged out of the grid: the same file, with the same date, caption and keywords, as Add to Photos makes.
+/// It is only written when it is dropped somewhere.
+struct DraggedPhoto: Transferable, Identifiable {
+    let id: UUID
+    let prepared: Pipeline.Prepared
+    let metadata: PhotoMetadata
+    let options: Pipeline.Options
+    let file: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .image) { photo in
+            let data = try Pipeline.encode(photo.prepared, metadata: photo.metadata, options: photo.options)
+            try data.write(to: photo.file)
+            return SentTransferredFile(photo.file)
+        }
+    }
+}
+
+extension ScanSession {
+    func dragged(_ id: PhotoItem.ID) -> DraggedPhoto? {
+        guard let item = items.first(where: { $0.id == id }), let prepared = item.prepared else { return nil }
+        let options = item.settings.pipelineOptions
+        let name = "Scan \(item.scanBatch) \(items.firstIndex { $0.id == id }.map { $0 + 1 } ?? 0)"
+        return DraggedPhoto(id: id, prepared: prepared, metadata: metadata(for: item), options: options,
+                            file: item.folder.appendingPathComponent(name + "." + options.output.fileExtension))
     }
 }
