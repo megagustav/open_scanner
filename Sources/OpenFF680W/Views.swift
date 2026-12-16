@@ -113,6 +113,12 @@ struct BatchPanel: View {
             }
         }
         .formStyle(.grouped)
+        .task {
+            // macOS puts the cursor in the first field (Year) when the window opens, which hides its hint.
+            // Start with nothing selected; a click into a field works as usual.
+            try? await Task.sleep(for: .milliseconds(150))
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
     }
 
     private var dateNote: String {
