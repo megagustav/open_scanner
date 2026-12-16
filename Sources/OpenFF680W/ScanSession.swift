@@ -200,8 +200,19 @@ final class ScanSession {
         process(item)
     }
 
+    /// The picture was taken for the back (or the other way round): process it again with the sides swapped.
+    func swapSides(_ ids: Set<PhotoItem.ID>) {
+        for item in items where ids.contains(item.id) && item.state == .ready {
+            guard let current = item.prepared?.pictureSide, item.prepared?.back != nil else { continue }
+            item.pictureSide = 1 - current
+            item.reset()
+            process(item)
+        }
+    }
+
     private func process(_ item: PhotoItem) {
-        let options = item.settings.pipelineOptions
+        var options = item.settings.pipelineOptions
+        options.pictureSide = item.pictureSide
         let folder = item.folder
         Task {
             do {

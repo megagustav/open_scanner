@@ -68,6 +68,13 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(SidePicker.pictureIndex(photo, back) == 0)
     }
 
+    /// A Polaroid's back is a big black square: dark, but flat. The picture is the side with colour and detail.
+    @Test func picksThePolaroidPicture() throws {
+        let back = try fixture("polaroid_back"), front = try fixture("polaroid_front")
+        #expect(SidePicker.pictureIndex(back, front) == 1)
+        #expect(SidePicker.pictureIndex(front, back) == 0)
+    }
+
     @Test func turnsASidewaysPhotoClockwise() throws {
         #expect(Orientation.quarterTurns(for: try fixture("faces_sideways")) == 1)
     }

@@ -4,7 +4,7 @@ import Vision
 
 /// Which of the two scanned sides is the picture.
 public enum SidePicker {
-    /// Share of pixels that are neither paper-white nor grey: high for a photo, low for a back.
+    /// Share of pixels that are neither paper-white nor grey (the earlier test; dark backs fool it).
     public static func pictureScore(_ image: RGBImage) -> Double {
         var count = 0, total = 0
         image.pixels.withUnsafeBufferPointer { px in
@@ -22,9 +22,37 @@ public enum SidePicker {
         return total > 0 ? Double(count) / Double(total) : 0
     }
 
-    /// Index (0 or 1) of the side that holds the picture.
+    /// Share of the side that looks like a picture: colourful, or with detail (light and dark changing nearby).
+    /// A Polaroid's back is a flat black square: dark, but neither colourful nor detailed, so it scores low.
+    public static func detailScore(_ image: RGBImage) -> Double {
+        var count = 0, total = 0
+        let step = 4, reach = 8
+        image.pixels.withUnsafeBufferPointer { px in
+            func luma(_ x: Int, _ y: Int) -> Int {
+                let i = (y * image.width + x) * 4
+                return (Int(px[i]) * 3 + Int(px[i + 1]) * 6 + Int(px[i + 2])) / 10
+            }
+            for y in stride(from: 0, to: image.height - reach, by: step) {
+                for x in stride(from: 0, to: image.width - reach, by: step) {
+                    let i = (y * image.width + x) * 4
+                    let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
+                    let hi = max(r, g, b), lo = min(r, g, b)
+                    let l = luma(x, y)
+                    let detail = abs(l - luma(x + reach, y)) + abs(l - luma(x, y + reach))
+                    if hi - lo > 40 || (hi < 170 && detail > 14) { count += 1 }
+                    total += 1
+                }
+            }
+        }
+        return total > 0 ? Double(count) / Double(total) : 0
+    }
+
+    /// Index (0 or 1) of the side that holds the picture: the one with more colour and detail. Fed picture-side
+    /// out as the FF-680W asks, the picture is the second side; that decides when the two are close.
     public static func pictureIndex(_ a: RGBImage, _ b: RGBImage) -> Int {
-        pictureScore(a) >= pictureScore(b) ? 0 : 1
+        let sa = detailScore(a), sb = detailScore(b)
+        if abs(sa - sb) < 0.02 { return 1 }
+        return sa > sb ? 0 : 1
     }
 }
 

@@ -59,12 +59,42 @@ final class PhotoItem: Identifiable {
     var locationOverride: PhotoLocation?
     /// Also add the back to Photos, as its own photo next to the front.
     var importBack = false
+    /// The scanned side (0 or 1) the user said is the picture; nil: decided from the images.
+    /// Kept in the scan's folder, so it survives a restart.
+    var pictureSide: Int? {
+        didSet {
+            let file = folder.appendingPathComponent("picture-side.txt")
+            if let pictureSide { try? String(pictureSide).write(to: file, atomically: true, encoding: .utf8) }
+            else { try? FileManager.default.removeItem(at: file) }
+        }
+    }
 
     init(id: UUID = UUID(), folder: URL, scanBatch: String, settings: ScanSettings) {
         self.id = id
         self.folder = folder
         self.scanBatch = scanBatch
         self.settings = settings
+        // `didSet` doesn't run in init: read what was saved directly.
+        let saved = try? String(contentsOf: folder.appendingPathComponent("picture-side.txt"), encoding: .utf8)
+        _pictureSide = saved.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    /// Back to how it was before processing, to process it again (with the sides the other way round).
+    func reset() {
+        state = .processing
+        prepared = nil
+        thumbnail = nil
+        backThumbnail = nil
+        backText = ""
+        backAlternatives = []
+        backResult = nil
+        backChecked = false
+        importBack = false
+        if dateOverride != nil && dateOverride == detectedDate?.date { dateOverride = nil }
+        detectedDate = nil
+        dateCandidates = []
+        dateChecked = true
+        thumbnailShown = false
     }
 
     func apply(_ p: Pipeline.Prepared) {

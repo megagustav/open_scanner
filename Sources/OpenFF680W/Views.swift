@@ -309,6 +309,10 @@ struct PhotoGrid: View {
             .disabled(ready.isEmpty || session.isAdding || session.isScanning)
         Button("Show in Finder") { session.revealInFinder(ids) }
             .disabled(onDisk.isEmpty)
+        Button(ready.count == 1 ? "Swap Front and Back" : "Swap Front and Back of \(ready.count) Photos") {
+            session.swapSides(ids)
+        }
+        .disabled(ready.filter { $0.backThumbnail != nil }.isEmpty)
         Divider()
         Button("Rotate Left") { session.rotate(ids, clockwiseQuarterTurns: 3) }.disabled(ready.isEmpty)
         Button("Rotate Right") { session.rotate(ids, clockwiseQuarterTurns: 1) }.disabled(ready.isEmpty)
@@ -395,6 +399,8 @@ struct PhotoCell: View {
             }
             .frame(height: size * 0.85)
             .contentShape(Rectangle())
+            // Processed again (front and back swapped): fade in again from the placeholder.
+            .onChange(of: item.thumbnail == nil) { _, cleared in if cleared { revealed = false } }
 
             if item.state == .ready && !flags.isEmpty {
                 Text(flags.joined(separator: " · "))

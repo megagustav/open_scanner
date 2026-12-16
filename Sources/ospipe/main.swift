@@ -45,6 +45,16 @@ if args.first == "--backlines", args.count == 2 {
     exit(0)
 }
 
+// ospipe --sides A B: picture scores of the two sides of a scan (debugging).
+if args.first == "--sides", args.count == 3 {
+    let a = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
+    let b = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[2])))
+    print(URL(fileURLWithPath: args[1]).lastPathComponent,
+          String(format: "old %.3f / %.3f   detail %.3f / %.3f", SidePicker.pictureScore(a), SidePicker.pictureScore(b),
+                 SidePicker.detailScore(a), SidePicker.detailScore(b)))
+    exit(0)
+}
+
 // ospipe --imprint FILE: the 7-segment rows read on a front, every way up (debugging).
 if args.first == "--imprint", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))

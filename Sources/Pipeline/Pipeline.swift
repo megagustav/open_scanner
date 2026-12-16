@@ -28,6 +28,8 @@ public enum Pipeline {
         public var quality = 90
         public var trimMillimetres = 1.0
         public var dpi = 600.0
+        /// Which scanned side is the picture (0 or 1), when the user has said; nil: decide from the images.
+        public var pictureSide: Int?
         public init() {}
     }
 
@@ -51,6 +53,8 @@ public enum Pipeline {
         public let lineSpacing: Double?
         public let flags: [Flag]
         public let seconds: Double
+        /// Which scanned side (0 or 1) is the picture.
+        public var pictureSide = 0
 
         public init(picture: RGBImage, originalJPEG: Data? = nil, originalBackJPEG: Data? = nil, quarterTurns: Int = 0, back: RGBImage? = nil, backResult: BackReader.Result? = nil,
                     lineSpacing: Double? = nil, flags: [Flag] = [], seconds: Double = 0) {
@@ -71,6 +75,13 @@ public enum Pipeline {
                      quarterTurns: (quarterTurns + turns) % 4,
                      back: back, backResult: backResult, lineSpacing: lineSpacing,
                      flags: flags.filter { $0 != .checkRotation }, seconds: seconds)
+                .withPictureSide(pictureSide)
+        }
+
+        func withPictureSide(_ side: Int) -> Prepared {
+            var p = self
+            p.pictureSide = side
+            return p
         }
     }
 
@@ -80,7 +91,7 @@ public enum Pipeline {
         let b = try sideB.map { try RGBImage(data: $0) }
 
         var pictureIndex = 0
-        if let b { pictureIndex = SidePicker.pictureIndex(a, b) }
+        if let b { pictureIndex = options.pictureSide ?? SidePicker.pictureIndex(a, b) }
         let picture = pictureIndex == 0 ? a : b!
         let back = pictureIndex == 0 ? b : a
         let optimised = options.output == .optimised
@@ -119,6 +130,7 @@ public enum Pipeline {
                         originalBackJPEG: optimised ? nil : (pictureIndex == 0 ? sideB : sideA),
                         quarterTurns: turns, back: back, backResult: backResult,
                         lineSpacing: spacing, flags: flags, seconds: Date().timeIntervalSince(start))
+            .withPictureSide(pictureIndex)
     }
 
     /// Dates printed on the photo: the front's imprint (when it was taken) first, then the back's
