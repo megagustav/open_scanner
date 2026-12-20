@@ -29,6 +29,15 @@ if args.first == "--streaks" {
 }
 
 // ospipe --backtext FILE: what the back reader makes of the writing on a back (BACKLINES=1: every line).
+if args.first == "--stickers" {
+    for f in args.dropFirst() {
+        let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: f)))
+        print("==", URL(fileURLWithPath: f).lastPathComponent)
+        _ = BackReader.withoutStickers(img)
+    }
+    exit(0)
+}
+
 if args.first == "--backtext", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
     print(BackReader.read(img))

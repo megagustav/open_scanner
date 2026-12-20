@@ -31,6 +31,9 @@ struct DateFields: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if !(year + month + day).isEmpty {
+                    ClearButton("Clear the date") { (year, month, day) = ("", "", "") }
+                }
                 Button("Choose a date", systemImage: "calendar") { showCalendar = true }
                     .popover(isPresented: $showCalendar, arrowEdge: .bottom) {
                         // The field on top makes it quick to jump years back; the calendar picks the day.
@@ -46,6 +49,9 @@ struct DateFields: View {
             HStack(spacing: 8) {
                 TextField("Time", text: $time, prompt: Text("Time")).frame(width: 52)
                 Spacer(minLength: 0)
+                if !time.isEmpty {
+                    ClearButton("Clear the time") { time = "" }
+                }
                 Button("Choose a time", systemImage: "clock") { showClock = true }
                     .popover(isPresented: $showClock, arrowEdge: .bottom) {
                         DatePicker("Time", selection: pickedTime, displayedComponents: .hourAndMinute)
@@ -128,8 +134,11 @@ struct CaptionField: View {
     var prompt: String
 
     var body: some View {
-        TextField("Caption", text: $caption, prompt: Text(prompt), axis: .vertical)
-            .lineLimit(2...4).labelsHidden()
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            TextField("Caption", text: $caption, prompt: Text(prompt), axis: .vertical)
+                .lineLimit(2...4).labelsHidden()
+            if !caption.isEmpty { ClearButton("Clear the caption") { caption = "" } }
+        }
     }
 }
 
@@ -138,7 +147,26 @@ struct KeywordsField: View {
     var prompt: String
 
     var body: some View {
-        TextField("Keywords", text: $keywords, prompt: Text(prompt)).labelsHidden()
+        HStack(spacing: 6) {
+            TextField("Keywords", text: $keywords, prompt: Text(prompt)).labelsHidden()
+            if !keywords.isEmpty { ClearButton("Clear the keywords") { keywords = "" } }
+        }
+    }
+}
+
+/// The grey ⓧ at the end of a field that empties it. Hidden while the field is disabled.
+struct ClearButton: View {
+    let title: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    init(_ title: String, action: @escaping () -> Void) { self.title = title; self.action = action }
+
+    var body: some View {
+        if isEnabled {
+            Button(title, systemImage: "xmark.circle.fill", action: action)
+                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                .help(title)
+        }
     }
 }
 

@@ -187,6 +187,8 @@ func fixture(_ name: String) throws -> RGBImage {
     }
 
     @Test func acceptsMonthNamesAndSeasons() {
+        #expect(PhotoDate(year: "96", month: "05", day: "") == .month(year: 1996, month: 5))
+        #expect(PhotoDate(year: "05", month: "", day: "") == .year(2005))
         #expect(PhotoDate(year: "1999", month: "Dec", day: "") == .month(year: 1999, month: 12))
         #expect(PhotoDate(year: "1999", month: "December", day: "24") == .day(year: 1999, month: 12, day: 24))
         #expect(PhotoDate(year: "1999", month: "Dez.", day: "") == .month(year: 1999, month: 12))

@@ -26,13 +26,12 @@ struct LocationField: View {
                     if query != location?.name { search.update(query) }
                 }
                 .onSubmit { if let first = search.results.first { choose(first) } }
-            if location != nil && isEnabled {
-                Button("Remove location", systemImage: "xmark.circle.fill") {
+            if location != nil || !query.isEmpty {
+                ClearButton("Remove location") {
                     location = nil
                     query = ""
                     search.update("")
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
             }
         }
         .onAppear { query = location?.name ?? ""; recentre() }

@@ -110,8 +110,6 @@ struct ItemInspector: View {
                 }
                 if !item.dateCandidates.isEmpty {
                     DateCandidates(item: item) { loadDateFields() }
-                } else if item.settings.detectDates && !item.readingDate {
-                    DateSuggestions(session: session, item: item) { loadDateFields() }
                 }
                 if let usual = item.seriesYear, item.dateOverride == item.detectedDate?.date {
                     NoteText("Most of the other photos in this scan are from \(String(usual)).")
@@ -248,90 +246,6 @@ struct ItemInspector: View {
             item.dateOverride = d
         }
         item.timeOverride = PhotoTime(time)
-    }
-}
-
-/// No date was read on this photo: the dates of the other photos in the same scan, to pick with one click.
-/// Never filled in by itself (a photo in the same pile may well be from another roll).
-struct DateSuggestions: View {
-    @Bindable var session: ScanSession
-    @Bindable var item: PhotoItem
-    var changed: () -> Void
-
-    var body: some View {
-        let dates = suggestions
-        if !dates.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                NoteText("No date found on this photo. Other photos in this scan:")
-                FlowRow(spacing: 6) {
-                    ForEach(dates, id: \.date) { s in
-                        let inUse = item.dateOverride == s.date
-                        Button {
-                            item.dateOverride = s.date
-                            item.dateChecked = true
-                            changed()
-                        } label: {
-                            Text(s.date.shortLabel).monospacedDigit()
-                        }
-                        .buttonStyle(.bordered).controlSize(.small)
-                        .tint(inUse ? .accentColor : nil)
-                        .help(s.count == 1 ? "On 1 other photo" : "On \(s.count) other photos")
-                    }
-                }
-            }
-        }
-    }
-
-    /// Distinct dates of the other photos in this scan, most common first.
-    private var suggestions: [(date: PhotoDate, count: Int)] {
-        var counts: [PhotoDate: Int] = [:]
-        for other in session.items where other.id != item.id && other.scanBatch == item.scanBatch {
-            // Only dates to trust: read for certain, or entered by hand; never a guess (an index like "4/22").
-            guard let d = other.dateOverride, d != .unknown,
-                  d != other.detectedDate?.date || other.detectedDate?.certain == true,
-                  let year = d.year, DateDetector.plausibleYears.contains(year) else { continue }
-            counts[d, default: 0] += 1
-        }
-        return counts.map { (date: $0.key, count: $0.value) }
-            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.date.shortLabel < $1.date.shortLabel }
-            .prefix(6).map { $0 }
-    }
-}
-
-/// Lays buttons out in rows, wrapping to the next row when full.
-struct FlowRow: Layout {
-    var spacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(subviews, width: proposal.width ?? .infinity)
-        return CGSize(width: rows.map(\.width).max() ?? 0, height: rows.last.map { $0.y + $0.height } ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for row in arrange(subviews, width: bounds.width) {
-            var x = bounds.minX
-            for i in row.items {
-                let size = subviews[i].sizeThatFits(.unspecified)
-                subviews[i].place(at: CGPoint(x: x, y: bounds.minY + row.y), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-        }
-    }
-
-    private func arrange(_ subviews: Subviews, width: CGFloat) -> [(items: [Int], width: CGFloat, y: CGFloat, height: CGFloat)] {
-        var rows: [(items: [Int], width: CGFloat, y: CGFloat, height: CGFloat)] = []
-        var items: [Int] = [], x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
-        for (i, view) in subviews.enumerated() {
-            let size = view.sizeThatFits(.unspecified)
-            if !items.isEmpty && x + size.width > width {
-                rows.append((items, x - spacing, y, height))
-                y += height + spacing
-                items = []; x = 0; height = 0
-            }
-            items.append(i); x += size.width + spacing; height = max(height, size.height)
-        }
-        if !items.isEmpty { rows.append((items, x - spacing, y, height)) }
-        return rows
     }
 }
 

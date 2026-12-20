@@ -53,7 +53,13 @@ public enum PhotoDate: Sendable, Equatable, Hashable {
         let (y, m, d) = (year.trimmingCharacters(in: .whitespaces), month.trimmingCharacters(in: .whitespaces),
                          day.trimmingCharacters(in: .whitespaces))
         if y.isEmpty && m.isEmpty && d.isEmpty { self = .unknown; return }
-        guard let yy = Int(y), (1800...2100).contains(yy) else { return nil }
+        guard var yy = Int(y) else { return nil }
+        // Two digits, as written on old photos: "96" is 1996, "05" 2005 (up to this year, then the 1900s).
+        if y.count == 2 {
+            let now = Calendar.current.component(.year, from: Date())
+            yy += yy <= now % 100 ? now / 100 * 100 : (now / 100 - 1) * 100
+        }
+        guard (1800...2100).contains(yy) else { return nil }
         if m.isEmpty {
             guard d.isEmpty else { return nil }
             self = .year(yy)

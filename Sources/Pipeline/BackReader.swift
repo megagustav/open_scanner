@@ -35,12 +35,72 @@ public enum BackReader {
         return total > 0 ? Double(dark) / Double(total) : 0
     }
 
+    /// The back with stickers painted white (a lab's or paper maker's label, "REVUE oberflächenveredelt"): solid
+    /// patches of colour, where writing, even in blue or red ink, is thin strokes on the paper.
+    public static func withoutStickers(_ image: RGBImage) -> RGBImage {
+        let cell = 4
+        let gw = image.width / cell, gh = image.height / cell
+        guard gw > 10, gh > 10 else { return image }
+        // Coloured cells, sampled at each cell's centre.
+        var coloured = [Bool](repeating: false, count: gw * gh)
+        image.pixels.withUnsafeBufferPointer { px in
+            for gy in 0..<gh {
+                for gx in 0..<gw {
+                    let i = ((gy * cell + cell / 2) * image.width + gx * cell + cell / 2) * 4
+                    let hi = max(px[i], px[i + 1], px[i + 2]), lo = min(px[i], px[i + 1], px[i + 2])
+                    coloured[gy * gw + gx] = Int(hi) - Int(lo) > 60
+                }
+            }
+        }
+        // Patches: coloured cells joined across small gaps (a sticker's white lettering).
+        let gap = 2
+        var seen = [Bool](repeating: false, count: gw * gh)
+        var boxes: [(x0: Int, y0: Int, x1: Int, y1: Int)] = []
+        let mm = 600.0 / 25.4 / Double(cell)  // cells per millimetre at 600 dpi
+        for start in coloured.indices where coloured[start] && !seen[start] {
+            var stack = [start], count = 0
+            seen[start] = true
+            var (x0, y0, x1, y1) = (gw, gh, 0, 0)
+            while let c = stack.popLast() {
+                let cx = c % gw, cy = c / gw
+                count += 1
+                x0 = min(x0, cx); y0 = min(y0, cy); x1 = max(x1, cx); y1 = max(y1, cy)
+                for ny in max(0, cy - gap)...min(gh - 1, cy + gap) {
+                    for nx in max(0, cx - gap)...min(gw - 1, cx + gap) {
+                        let n = ny * gw + nx
+                        if coloured[n] && !seen[n] { seen[n] = true; stack.append(n) }
+                    }
+                }
+            }
+            let w = x1 - x0 + 1, h = y1 - y0 + 1
+            // A sticker: at least 6 mm across both ways, and mostly colour (strokes fill a small share of their box).
+            if Double(min(w, h)) >= 6 * mm && Double(count) >= Double(w * h) * 0.4 { boxes.append((x0, y0, x1, y1)) }
+        }
+        guard !boxes.isEmpty else { return image }
+        if ProcessInfo.processInfo.environment["STICKERS"] != nil {
+            for b in boxes { print("sticker", b.x0 * cell, b.y0 * cell, (b.x1 - b.x0 + 1) * cell, (b.y1 - b.y0 + 1) * cell) }
+        }
+        var out = image
+        let margin = Int(1.5 * mm)
+        for b in boxes {
+            let px0 = max(0, (b.x0 - margin) * cell), px1 = min(image.width, (b.x1 + margin + 1) * cell)
+            let py0 = max(0, (b.y0 - margin) * cell), py1 = min(image.height, (b.y1 + margin + 1) * cell)
+            for y in py0..<py1 {
+                for x in px0..<px1 {
+                    let i = (y * image.width + x) * 4
+                    out.pixels[i] = 255; out.pixels[i + 1] = 255; out.pixels[i + 2] = 255
+                }
+            }
+        }
+        return out
+    }
+
     /// - angleStep: only used when the writing has no clear direction (then the back is read at several rotations).
     /// - maxSide: reading size; 1200 px read thick marker best in tests (3 of 3 scans, against 2 of 3 at 1600).
     public static func read(_ back: RGBImage, angleStep: Double = 45, maxSide: Int = 1200) -> Result {
         // Ignore a 3% border: the scanner's crop can leave a dark edge.
         let border = max(back.width, back.height) * 3 / 100
-        let inner = back.trimmed(by: border)
+        let inner = withoutStickers(back.trimmed(by: border))
         if inkShare(inner) < 0.0005 { return .blank }
 
         // Keep only ink: grey, then push everything lighter than ink to white.
