@@ -122,15 +122,17 @@ struct CleaningHelp: View {
 
 struct BatchPanel: View {
     @Bindable var session: ScanSession
+    @State private var editingDate = false
     @Binding var readBacks: Bool
     @AppStorage(SettingKey.detectDates) private var detectDates = false
 
     var body: some View {
         Form {
             Section("Date and Time") {
-                DateFields(year: $session.year, month: $session.month, day: $session.day, time: $session.time)
+                DateFields(year: $session.year, month: $session.month, day: $session.day, time: $session.time,
+                           editing: $editingDate)
                 let note = dateNote(date: session.batchDate, timeText: session.time)
-                if note.isError { NoteText(note.text, isError: true) }
+                if note.isError && !editingDate { NoteText(note.text, isError: true) }
                 Toggle("Autodetect", isOn: $detectDates)
                 NoteText("Reads dates printed on the photo (a camera's orange date, or the lab's print on the back) "
                          + "and uses them instead. Adds about a second per photo.")

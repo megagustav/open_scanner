@@ -370,7 +370,13 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("5/86", .back)?.certain == false)
         // A year written on its own counts; one outside the years prints were made doesn't.
         #expect(parse("Kirmes 1987", .back)?.date == .year(1987))
+        // A lab's bracket read as a 4 or a backslash, a frame code before the date.
+        #expect(parse("04.97411A )", .back)?.date == .month(year: 1997, month: 4))
+        #expect(parse("04\\97< 6A>", .back)?.date == .month(year: 1997, month: 4))
+        #expect(parse("FB. 08.99", .back)?.date == .month(year: 1999, month: 8))
         #expect(parse("Kirmes 2031", .back) == nil)
+        #expect(parse("GR08 2003", .back) == nil)
+        #expect(parse("SA098 GR08 2003", .back) == nil)
         // Recent dates go behind old ones, and are flagged.
         let recent = DateDetector.Found(date: .month(year: 2020, month: 1), source: .front, text: "", certain: true)
         let old = DateDetector.Found(date: .month(year: 1986, month: 10), source: .back, text: "", certain: true)

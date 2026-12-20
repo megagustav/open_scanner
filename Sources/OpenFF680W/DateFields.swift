@@ -8,10 +8,13 @@ struct DateFields: View {
     @Binding var month: String
     @Binding var day: String
     @Binding var time: String
+    /// True while one of the fields is being typed in (warnings wait until it's left).
+    var editing: Binding<Bool>? = nil
+    @FocusState private var focus: Part?
     @State private var showCalendar = false
     @State private var showClock = false
 
-    enum Part { case day, month, year }
+    enum Part { case day, month, year, time }
 
     /// The order of day, month and year in this Mac's date format.
     static let order: [Part] = {
@@ -25,9 +28,10 @@ struct DateFields: View {
             HStack(spacing: 8) {
                 ForEach(Self.order, id: \.self) { part in
                     switch part {
-                    case .day: TextField("Day", text: $day, prompt: Text("Day")).frame(width: 38)
-                    case .month: TextField("Month", text: $month, prompt: Text("Month")).frame(width: 84)
-                    case .year: TextField("Year", text: $year, prompt: Text("Year")).frame(width: 52)
+                    case .day: TextField("Day", text: $day, prompt: Text("Day")).frame(width: 38).focused($focus, equals: .day)
+                    case .month: TextField("Month", text: $month, prompt: Text("Month")).frame(width: 84).focused($focus, equals: .month)
+                    case .year: TextField("Year", text: $year, prompt: Text("Year")).frame(width: 52).focused($focus, equals: .year)
+                    case .time: EmptyView()
                     }
                 }
                 Spacer(minLength: 0)
@@ -47,7 +51,7 @@ struct DateFields: View {
                     }
             }
             HStack(spacing: 8) {
-                TextField("Time", text: $time, prompt: Text("Time")).frame(width: 52)
+                TextField("Time", text: $time, prompt: Text("Time")).frame(width: 52).focused($focus, equals: .time)
                 Spacer(minLength: 0)
                 if !time.isEmpty {
                     ClearButton("Clear the time") { time = "" }
@@ -63,6 +67,7 @@ struct DateFields: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .monospacedDigit()
+        .onChange(of: focus) { editing?.wrappedValue = focus != nil }
     }
 
     /// The calendar shows the typed date (or today) and fills in all three fields.

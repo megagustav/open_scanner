@@ -32,6 +32,7 @@ struct ItemInspector: View {
     @State private var month = ""
     @State private var day = ""
     @State private var time = ""
+    @State private var editingDate = false
     @State private var quickLookURL: URL?
     @State private var quickLookURLs: [URL] = []
     /// The front or back preview, once clicked: then Space, ⌘C and dragging work on it.
@@ -111,16 +112,19 @@ struct ItemInspector: View {
                 if !item.dateCandidates.isEmpty {
                     DateCandidates(item: item) { loadDateFields() }
                 }
+                if item.settings.detectDates && !item.readingDate {
+                    DateSuggestions(session: session, item: item) { loadDateFields() }
+                }
                 if let usual = item.seriesYear, item.dateOverride == item.detectedDate?.date {
                     NoteText("Most of the other photos in this scan are from \(String(usual)).")
                 } else if let note = item.seriesNote, item.dateOverride == item.detectedDate?.date {
                     NoteText(note)
                 }
                 if item.dateOverride != nil || item.settings.detectDates {
-                    DateFields(year: $year, month: $month, day: $day, time: $time)
+                    DateFields(year: $year, month: $month, day: $day, time: $time, editing: $editingDate)
                         .onChange(of: [year, month, day, time]) { saveDateFields() }
                     let note = dateNote(date: PhotoDate(year: year, month: month, day: day), timeText: time)
-                    if note.isError { NoteText(note.text, isError: true) }
+                    if note.isError && !editingDate { NoteText(note.text, isError: true) }
                 } else {
                     // The batch date, shown but not editable here.
                     DateFields(year: .constant(session.year), month: .constant(session.month),
@@ -246,6 +250,92 @@ struct ItemInspector: View {
             item.dateOverride = d
         }
         item.timeOverride = PhotoTime(time)
+    }
+}
+
+/// For a photo without a sure date: the dates many other photos in this scan share, to use with one click.
+/// Only dates read for certain or typed in count, and only ones a good part of the scan has (a stack of prints
+/// from one roll), or that the photos scanned just before and after this one agree on. Never filled in by itself.
+struct DateSuggestions: View {
+    @Bindable var session: ScanSession
+    @Bindable var item: PhotoItem
+    var changed: () -> Void
+
+    var body: some View {
+        let dates = suggestions
+        if !dates.isEmpty && needsOne(dates.map(\.date)) {
+            VStack(alignment: .leading, spacing: 4) {
+                NoteText(dates.count == 1 ? "Date of many photos in this scan:" : "Dates of many photos in this scan:")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { buttons(dates) }
+                    VStack(alignment: .leading, spacing: 4) { buttons(dates) }
+                }
+            }
+        }
+    }
+
+    /// Shown while the photo has no sure date of its own, and after one was picked here.
+    private func needsOne(_ dates: [PhotoDate]) -> Bool {
+        guard let current = item.dateOverride, current != .unknown else { return true }
+        if item.seriesYear != nil { return true }
+        if let found = item.detectedDate, found.date == current { return !found.certain }
+        return dates.contains(current)
+    }
+
+    @ViewBuilder private func buttons(_ dates: [(date: PhotoDate, count: Int)]) -> some View {
+        ForEach(dates, id: \.date) { s in
+            Button {
+                item.dateOverride = s.date
+                item.dateChecked = true
+                changed()
+            } label: {
+                Text("\(label(s.date))  ") + Text("\(s.count)").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.bordered).controlSize(.small).monospacedDigit()
+            .tint(item.dateOverride == s.date ? .accentColor : nil)
+            .help(s.count == 1 ? "On 1 other photo" : "On \(s.count) other photos in this scan")
+        }
+    }
+
+    /// At most two dates, the one shared by the photos either side of this one first.
+    private var suggestions: [(date: PhotoDate, count: Int)] {
+        let scan = session.items.filter { $0.scanBatch == item.scanBatch }
+        func trusted(_ other: PhotoItem) -> PhotoDate? {
+            guard other.id != item.id, let d = other.dateOverride, d != .unknown,
+                  d != other.detectedDate?.date || other.detectedDate?.certain == true,
+                  other.seriesYear == nil,
+                  let year = d.year, DateDetector.plausibleYears.contains(year) else { return nil }
+            return d
+        }
+        var counts: [PhotoDate: Int] = [:]
+        for other in scan { if let d = trusted(other) { counts[d, default: 0] += 1 } }
+        let total = counts.values.reduce(0, +)
+        var out = counts.filter { $0.value >= 3 && $0.value * 5 >= total }
+            .map { (date: $0.key, count: $0.value) }
+            .sorted { $0.count > $1.count }
+        // The nearest dated photos scanned before and after this one, when they agree: likely the same roll.
+        if let i = scan.firstIndex(where: { $0.id == item.id }) {
+            let before = scan[..<i].reversed().lazy.compactMap(trusted).first
+            let after = scan[(i + 1)...].lazy.compactMap(trusted).first
+            if let before, before == after {
+                out.removeAll { $0.date == before }
+                out.insert((before, counts[before] ?? 2), at: 0)
+            }
+        }
+        return Array(out.prefix(2))
+    }
+
+    /// "16 Oct 1996", "Oct 1996", "Summer 1996", "1996".
+    private func label(_ date: PhotoDate) -> String {
+        let months = DateFormatter().shortMonthSymbols ?? []
+        func m(_ n: Int) -> String { months.indices.contains(n - 1) ? months[n - 1] : String(n) }
+        switch date {
+        case let .day(y, mo, d): return "\(d) \(m(mo)) \(y)"
+        case let .month(y, mo): return "\(m(mo)) \(y)"
+        case let .season(y, s): return "\(s.rawValue.capitalized) \(y)"
+        case let .year(y): return String(y)
+        case .unknown: return ""
+        }
     }
 }
 

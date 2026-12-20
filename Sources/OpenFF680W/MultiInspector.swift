@@ -9,6 +9,7 @@ struct MultiInspector: View {
 
     // Fields, and what they were filled with (to know when something changed).
     @State private var date = DateTexts()
+    @State private var editingDate = false
     @State private var loadedDate = DateTexts()
     @State private var caption = ""
     @State private var keywords = ""
@@ -45,9 +46,9 @@ struct MultiInspector: View {
             }
 
             Section("Date and Time") {
-                DateFields(year: $date.year, month: $date.month, day: $date.day, time: $date.time)
+                DateFields(year: $date.year, month: $date.month, day: $date.day, time: $date.time, editing: $editingDate)
                 let note = dateStatus
-                if note.isError || allEmpty { NoteText(note.text, isError: note.isError) }
+                if (note.isError && !editingDate) || allEmpty { NoteText(note.text, isError: note.isError) }
                 if dateUndo != nil { RevertButton(action: revertDate) }
             }
 

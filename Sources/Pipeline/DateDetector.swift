@@ -151,7 +151,21 @@ public enum DateDetector {
 
     /// The back as dark ink on white: faint stamps darkened, the paper maker's yellow watermark dropped,
     /// small gaps closed.
-    public static func backInk(_ img: RGBImage) -> RGBImage {
+    /// Share of the back in the tan a paper maker's logo is printed in.
+    public static func tanShare(_ img: RGBImage) -> Double {
+        var tan = 0, total = 0
+        img.pixels.withUnsafeBufferPointer { px in
+            for p in stride(from: 0, to: img.width * img.height, by: 7) {
+                let i = p * 4
+                let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
+                if r - b > 25 && max(r, g) > 185 && b + 25 >= min(r, g) { tan += 1 }
+                total += 1
+            }
+        }
+        return total > 0 ? Double(tan) / Double(total) : 0
+    }
+
+    public static func backInk(_ img: RGBImage, dropTan: Bool = false) -> RGBImage {
         let w = img.width, h = img.height
         var level = [UInt8](repeating: 255, count: w * h)
         img.pixels.withUnsafeBufferPointer { px in
@@ -159,6 +173,7 @@ public enum DateDetector {
                 let i = p * 4
                 let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
                 if b + 25 < min(r, g) { continue }  // yellow watermark
+                if dropTan && r - b > 25 && max(r, g) > 185 { continue }  // pale tan paper logo ("Kodak Royal")
                 let v = min(r, g, b)
                 level[p] = UInt8(v >= 232 ? 255 : v <= 182 ? 0 : (v - 182) * 255 / 50)
             }
@@ -272,7 +287,10 @@ public enum DateDetector {
         let ink = backInk(back)
         // Printers space their dots differently (Kodak minilabs ~1 mm, others ~0.5 mm): close for both first,
         // and only when that finds nothing, for the spacings in between and beyond.
+        // Last, without tan: a paper maker's logo printed over the date ("Kodak Royal"). Some labs' ink is warm
+        // grey too, so only when nothing else is read.
         return read(ink, closing: [13, 25]) ?? read(ink, closing: [9, 17], plain: false)
+            ?? (tanShare(back) > 0.025 ? read(backInk(back, dropTan: true), closing: [13, 25]) : nil)
     }
 
     /// The back's date, read every way up, as printed and with dot-matrix print joined into strokes.
@@ -390,19 +408,28 @@ public enum DateDetector {
 
     /// Common misreadings of digits, unified apostrophes, frame numbers like "<16>" removed.
     static func normalise(_ s: String) -> String {
+        let digitLike: [Character: Character] = [
+            "O": "0", "o": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "|": "1", "i": "1", "!": "1",
+            "Z": "2", "z": "2", "S": "5", "s": "5", "B": "8",
+        ]
+        let chars = Array(s)
         var t = ""
-        for ch in s {
+        for (k, ch) in chars.enumerated() {
+            if let digit = digitLike[ch] {
+                // Next to an ordinary letter it's a letter ("FB." is a frame code, not "F8."); among digits a digit.
+                func wordy(_ j: Int) -> Bool { chars.indices.contains(j) && chars[j].isLetter && digitLike[chars[j]] == nil }
+                t.append(wordy(k - 1) || wordy(k + 1) ? ch : digit)
+                continue
+            }
             switch ch {
-            case "O", "o", "D", "Q": t.append("0")
-            case "I", "l", "|", "i", "!": t.append("1")
-            case "Z", "z": t.append("2")
-            case "S", "s": t.append("5")
-            case "B": t.append("8")
             case "’", "‘", "`", "´", "ʼ", "′", "°", "º", "\"", "„", "“", "”": t.append("'")  // a stamp's apostrophe
+            case "\\": t.append("/")
             default: t.append(ch)
             }
         }
-        return t.replacingOccurrences(of: #"<[^>]*>"#, with: " ", options: .regularExpression)
+        // Labs print "04.97<11A>": the bracket before the frame number is often read as a 4 ("04.97411A").
+        let bracket = t.replacingOccurrences(of: #"(?<=\d\d[./]\d\d)4(?=\d{1,2}[A-Z]\b)"#, with: "<", options: .regularExpression)
+        return bracket.replacingOccurrences(of: #"<[^>]*>"#, with: " ", options: .regularExpression)
     }
 
     public static let localeIsDayFirst: Bool = {
@@ -417,6 +444,8 @@ public enum DateDetector {
 
     /// A year written on its own ("Kirmes 1987"): only one from the years prints were made.
     static func wholeYear(_ line: String, raw: String) -> [Found] {
+        // Only a year on its own: next to other numbers it's part of a code ("SA098 GR08 2063-5", Kodak's).
+        guard line.filter(\.isNumber).count == 4 else { return [] }
         guard let re = try? NSRegularExpression(pattern: #"(?<![\d.,/'\-])(19\d\d|20\d\d)(?![\d.,/'\-])"#) else { return [] }
         return re.matches(in: line, range: NSRange(line.startIndex..., in: line)).compactMap { m in
             guard let r = Range(m.range(at: 1), in: line), let y = Int(line[r]), plausibleYears.contains(y) else { return nil }

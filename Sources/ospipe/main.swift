@@ -29,6 +29,28 @@ if args.first == "--streaks" {
 }
 
 // ospipe --backtext FILE: what the back reader makes of the writing on a back (BACKLINES=1: every line).
+// ospipe --parse TEXT...: what the back's date reader makes of a line of text.
+if args.first == "--parse" {
+    for t in args.dropFirst() { print(t, "→", DateDetector.parse([t], source: .back).map { "\($0.date) certain \($0.certain)" } ?? "nil") }
+    exit(0)
+}
+
+if args.first == "--tan" {
+    for f in args.dropFirst() {
+        let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: f)))
+        print(URL(fileURLWithPath: f).lastPathComponent, String(format: "%.4f", DateDetector.tanShare(img)))
+    }
+    exit(0)
+}
+
+// ospipe --backink FILE: writes FILE.ink.png, the back as the date reader sees it.
+if args.first == "--backink", args.count == 2 {
+    let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
+    let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[1] + ".ink.png") as CFURL, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(d, DateDetector.backInk(img).cgImage(), nil); CGImageDestinationFinalize(d)
+    exit(0)
+}
+
 if args.first == "--stickers" {
     for f in args.dropFirst() {
         let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: f)))
