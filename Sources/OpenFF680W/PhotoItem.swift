@@ -36,6 +36,8 @@ final class PhotoItem: Identifiable {
     var detectedDate: DateDetector.Found?
     /// Most of the other photos in this scan date from this year, and this one's printed date is years off.
     var seriesYear: Int?
+    /// The printed date was read with one digit off from the rest of the scan, and taken as the look-alike.
+    var seriesNote: String?
     /// Every date found (front first), each with a close-up of where it is.
     var dateCandidates: [DateCandidate] = []
     /// The printed date is still being read (in the background, while scanning goes on).
@@ -96,6 +98,7 @@ final class PhotoItem: Identifiable {
         detectedDate = nil
         dateCandidates = []
         seriesYear = nil
+        seriesNote = nil
         dateChecked = true
         thumbnailShown = false
     }
@@ -176,6 +179,19 @@ struct DateCandidate: Identifiable {
 }
 
 extension PhotoDate {
+    /// "11 Oct 1999", "Dec 1997", "Summer 1997", "1997".
+    var shortLabel: String {
+        let months = DateFormatter().shortMonthSymbols ?? []
+        func m(_ n: Int) -> String { months.indices.contains(n - 1) ? months[n - 1] : String(n) }
+        switch self {
+        case let .day(y, mo, d): return "\(d) \(m(mo)) \(y)"
+        case let .month(y, mo): return "\(m(mo)) \(y)"
+        case let .season(y, s): return "\(s.rawValue.capitalized) \(y)"
+        case let .year(y): return String(y)
+        case .unknown: return ""
+        }
+    }
+
     var year: Int? {
         switch self {
         case .day(let y, _, _), .month(let y, _), .season(let y, _), .year(let y): y

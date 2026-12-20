@@ -53,6 +53,7 @@ struct MultiInspector: View {
 
             Section("Location") {
                 LocationField(location: $place)
+                    .id(ids)  // a fresh field for each selection
                 if place == nil && loadedPlace == nil && !items.allSatisfy({ !$0.ownLocation }) {
                     NoteText("The photos have different locations.")
                 }

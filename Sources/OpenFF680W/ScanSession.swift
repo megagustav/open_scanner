@@ -262,8 +262,15 @@ final class ScanSession {
         // Only a clear series counts: most photos within a year of each other.
         guard years.filter({ abs($0 - usual) <= 1 }).count * 4 >= years.count * 3 else { return }
         for item in dated {
-            guard let year = item.dateOverride?.year else { continue }
+            guard let year = item.dateOverride?.year, let found = item.detectedDate else { continue }
             let odd = abs(year - usual) > 2
+            // One digit misread (a faded segment, a smudged 8 read as 0): the look-alike that fits the series.
+            if odd, let fix = DateDetector.lookAlikes(of: found).first(where: { ($0.date.year).map { abs($0 - usual) <= 1 } ?? false }) {
+                item.use(fix)
+                item.seriesNote = "Read as \(String(year)); taken as \(String(fix.date.year ?? usual)) like the other photos in this scan."
+                item.seriesYear = nil
+                continue
+            }
             if odd && item.seriesYear == nil { item.dateChecked = false }
             item.seriesYear = odd ? usual : nil
         }

@@ -71,11 +71,25 @@ public enum BackReader {
             req.recognitionLanguages = ["de-DE", "en-US", "fr-FR"]
             req.usesLanguageCorrection = true
             try? VNImageRequestHandler(cgImage: img).perform([req])
-            let text = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            if ProcessInfo.processInfo.environment["BACKLINES"] != nil {
+                for o in req.results ?? [] {
+                    guard let c = o.topCandidates(1).first else { continue }
+                    print(String(format: "%4.0f° %.2f h%.3f ", angle, c.confidence, o.boundingBox.height), c.string)
+                }
+            }
+            let lines = (req.results ?? []).compactMap { o in o.topCandidates(1).first.map { ($0.string, o.boundingBox) } }
+            let kept = handwritten(lines)
+            let text = kept.joined(separator: " ")
             let words = text.split(whereSeparator: { $0.isWhitespace || $0 == "/" }).map(cleanWord).filter(isUsableWord)
             if !words.isEmpty { readings.append(words) }
         }
-        return combine(readings)
+        // Only print on it (a lab's stamp, a logo), an index number, or stray marks: nothing worth reading.
+        if readings.isEmpty { return .blank }
+        let result = combine(readings)
+        // Unreadable only when words keep turning up but never agree: real writing to look at. Words in only a
+        // few readings are a sticker's or a smudge's.
+        if result == .unreadable && readings.count * 2 < angles.count { return .blank }
+        return result
     }
 
     /// Direction of the writing in degrees (counter-clockwise from horizontal): the main axis of the ink.
@@ -97,6 +111,65 @@ public enum BackReader {
         let spread = sqrt((cxx - cyy) * (cxx - cyy) + 4 * cxy * cxy)
         guard spread > 0.3 * (cxx + cyy) else { return nil }
         return 0.5 * atan2(2 * cxy, cxx - cyy) * 180 / .pi
+    }
+
+    /// Lines that aren't print: lab lines go, and so does the rest of a printed block (a lab's stamp with its
+    /// address, a logo's slogan) around a line that is clearly print.
+    static func handwritten(_ lines: [(String, CGRect)]) -> [String] {
+        func near(_ a: CGRect, _ b: CGRect) -> Bool {
+            // Same block: overlapping sideways and within a couple of line heights.
+            let gap = max(a.minY - b.maxY, b.minY - a.maxY)
+            if a.minX < b.maxX && b.minX < a.maxX && gap < max(a.height, b.height) * 1.6 { return true }
+            // Same row, of similar size: printed inline with it (a lab's date and its negative number).
+            let overlap = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+            return overlap > min(a.height, b.height) * 0.5 && max(a.height, b.height) < min(a.height, b.height) * 1.6
+        }
+        var printed = Set(lines.indices.filter { isLabPrint(lines[$0].0) || isCompanyPrint(lines[$0].0) })
+        // Grow each printed block line by line (a stamp's address runs on below its name).
+        var grew = !printed.isEmpty
+        while grew {
+            let more = lines.indices.filter { i in !printed.contains(i) && printed.contains { near(lines[$0].1, lines[i].1) } }
+            grew = !more.isEmpty
+            printed.formUnion(more)
+        }
+        return lines.indices.filter { !printed.contains($0) }.map { lines[$0].0 }
+    }
+
+    /// Words only print has: labs' and studios' stamps, paper and logo slogans.
+    static let printWords: Set<String> = [
+        "PHOTO", "PHOTOS", "FOTO", "FOTOS", "FOTOLABOR", "LABOR", "STUDIO", "PHOTOGRAPHIE", "FOTOGRAFIE",
+        "DROITS", "REPRODUCTION", "INTERDIT", "INTERDITE", "COPYRIGHT", "COPY", "KOPIEREN", "GESTATTET",
+        "QUALITÄT", "QUALITÄTS", "QUALITÄTSBILD", "SORGFALT", "HERGESTELLT", "GMBH", "TEL", "TÉL", "FAX",
+        "PROFESSIONAL", "PROFESIONALES", "IMAGES", "IMAGENES", "PROTECTED", "PROTEGIDAS", "ENDURA", "DURALIFE",
+        "SUPREME", "PREMIUM", "LUSTER", "LUSTRE", "GLOSSY", "MATT", "SEIDENMATT", "HOCHGLANZ", "PAPIER",
+        "QUALITY", "QUALITÉ", "PRINTED", "GEDRUCKT", "LABORATOIRE", "LABORATORY", "SERVICE",
+    ]
+
+    /// A line that's clearly print: a phone number, a postcode with its town, or words only print has.
+    static func isCompanyPrint(_ line: String) -> Bool {
+        if line.range(of: #"\d{2}[ .\-/]\d{2}[ .\-/]\d{2}[ .\-/]\d{2}"#, options: .regularExpression) != nil { return true }
+        if line.range(of: #"(?<!\d)\d{4,5} [A-ZÄÖÜa-zäöüß]{3,}"#, options: .regularExpression) != nil { return true }
+        let words = line.uppercased().split(whereSeparator: { !$0.isLetter })
+        return words.contains { w in
+            printWords.contains(String(w)) || paperBrands.contains { w.hasPrefix($0) }
+        }
+    }
+
+    /// Words labs print next to the date (the negative's number and frame).
+    static let labWords: Set<String> = ["NEG", "NR", "NO", "NEGNR", "NEG.NR", "NEG.NO", "FILM", "BILD"]
+
+    /// A line the lab printed, not someone's writing: it has the lab's words ("NEG.NR 29  05/96"), or it's
+    /// codes, mostly digits with no real word ("0009 013 N N N-2"). A handwritten "Oma 12.5.96" stays.
+    static func isLabPrint(_ line: String) -> Bool {
+        // The negative's number, however it's misread: "NEG.NR. 00A", "MEG. NR. 5A", "Mr. 140", "Nr 29".
+        if line.range(of: #"^\W*([NMH][EÉeé][GgCc6]\W*)?[NMD]i?[Rr]\b\W*([0-9][0-9A-Za-z]{0,3}|[0-9A-Z]{0,4})\W*$"#, options: .regularExpression) != nil
+            || line.range(of: #"(?i)\b[NMH]E[GC6]\b\W*[NM][Rr]"#, options: .regularExpression) != nil { return true }
+        let letters = line.filter(\.isLetter).count, digits = line.filter(\.isNumber).count
+        let hasWord = line.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 3 }
+        if digits > 0 && digits >= letters && !hasWord { return true }
+        let words = line.uppercased().split(whereSeparator: { $0.isWhitespace || $0 == ":" || $0 == "-" })
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,()#")) }
+        return words.contains { labWords.contains($0) || $0.hasPrefix("NEG") }
     }
 
     static func cleanWord<S: StringProtocol>(_ w: S) -> String {

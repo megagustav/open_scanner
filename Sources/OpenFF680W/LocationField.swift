@@ -36,7 +36,7 @@ struct LocationField: View {
             }
         }
         .onAppear { query = location?.name ?? ""; recentre() }
-        .onChange(of: location) { query = location?.name ?? query; recentre() }
+        .onChange(of: location) { query = location?.name ?? ""; recentre() }
 
         if showsHistory {
             let recent = history.recent

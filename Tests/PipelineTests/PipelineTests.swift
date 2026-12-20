@@ -89,6 +89,38 @@ func fixture(_ name: String) throws -> RGBImage {
 }
 
 @Suite struct BackReaderTests {
+    /// What the lab printed next to the date isn't a caption; someone's writing is.
+    @Test func skipsLabPrint() {
+        #expect(BackReader.isLabPrint("NEG.NR 29"))
+        #expect(BackReader.isLabPrint("05/96"))
+        #expect(BackReader.isLabPrint("NEG. 27A =35= 14.01.04"))
+        #expect(BackReader.isLabPrint("0009 013 N N N-2-100C-"))
+        #expect(!BackReader.isLabPrint("Oma und Opa in Rom"))
+        #expect(!BackReader.isLabPrint("Weihnachten 1996"))
+        #expect(!BackReader.isLabPrint("Oma 12.5.96"))
+        for code in ["NEG.NR. 00A", "MEG. NR. 00A", "Mr. SA", "Mr. 140", "Mir. 149", "Nr 29", "NEG. MR. 00A", "Nr. 28g", "Mr. 9g", "Dr. 10A"] {
+            #expect(BackReader.isLabPrint(code), "\(code)")
+        }
+        #expect(!BackReader.isLabPrint("Mr. Smith"))
+        #expect(!BackReader.isLabPrint("Mr. Bob"))
+    }
+
+    /// A lab's stamp or a logo's slogan goes as a whole; names and places written next to it stay.
+    @Test func skipsPrintedBlocks() {
+        func box(_ y: Double, _ h: Double = 0.03) -> CGRect { CGRect(x: 0.3, y: y, width: 0.4, height: h) }
+        let stamp: [(String, CGRect)] = [
+            ("HARRY PHOTO", box(0.80)), ("Place Victor Hugo", box(0.76)), ("Face au Port", box(0.72)),
+            ("83120 SAINTE-MAXIME", box(0.68)), ("04.94.96.38.27", box(0.64)),
+            ("Erika und Müller", CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.08)),
+        ]
+        #expect(BackReader.handwritten(stamp) == ["Erika und Müller"])
+        let logo: [(String, CGRect)] = [
+            ("DAS", box(0.60)), ("QUALITÄTS", box(0.57)), ("BILD", box(0.54)), ("MIT SORGFALT", box(0.51)),
+            ("HERGESTELLT", box(0.48)), ("Haute Kœnigsbourg", CGRect(x: 0.05, y: 0.1, width: 0.6, height: 0.07)),
+        ]
+        #expect(BackReader.handwritten(logo) == ["Haute Kœnigsbourg"])
+    }
+
     @Test func paperLogosAloneAreBlank() throws {
         #expect(BackReader.read(try fixture("back_blank_agfa")) == .blank)
     }
@@ -309,7 +341,7 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("no date here", .front) == nil)
     }
 
-    @Test func readsBackprints() {
+    @Test func readsBackprints() throws {
         #expect(parse("06.00 < 1 > P3", .back)?.date == .month(year: 2000, month: 6))
         #expect(parse("06.00 < 1 > P3", .back)?.certain == true)
         #expect(parse("12/97", .back)?.date == .month(year: 1997, month: 12))
@@ -325,6 +357,28 @@ func fixture(_ name: String) throws -> RGBImage {
         let us = parse("DSC_4847.jpg 08/30/04 23:16", .back)
         #expect(us?.date == .day(year: 2004, month: 8, day: 30))
         #expect(us?.certain == true)
+        // A smudged stamp's 8 read as 0, a faded 9 as 5: the look-alikes include the real date.
+        let stamp = try #require(parse("2°03", .back))
+        #expect(DateDetector.lookAlikes(of: stamp).contains { $0.date == .month(year: 1983, month: 2) })
+        let faded = try #require(parse("11 10 '95", .front))
+        #expect(DateDetector.lookAlikes(of: faded).contains { $0.date == .day(year: 1999, month: 10, day: 11) })
+        // A bare "1/24" by hand is likely an index: a guess only when it gives a year prints were made in.
+        #expect(parse("1/24", .back) == nil)
+        #expect(parse("4/22", .back) == nil)
+        #expect(parse("5/86", .back)?.certain == false)
+        // A year written on its own counts; one outside the years prints were made doesn't.
+        #expect(parse("Kirmes 1987", .back)?.date == .year(1987))
+        #expect(parse("Kirmes 2031", .back) == nil)
+        // Recent dates go behind old ones, and are flagged.
+        let recent = DateDetector.Found(date: .month(year: 2020, month: 1), source: .front, text: "", certain: true)
+        let old = DateDetector.Found(date: .month(year: 1986, month: 10), source: .back, text: "", certain: true)
+        #expect(DateDetector.ordered(front: recent, back: old).first?.date == old.date)
+        #expect(DateDetector.ordered(front: recent, back: nil).first?.certain == false)
+        #expect(parse("2'83", .back)?.date == .month(year: 1983, month: 2))
+        // Kodak's exposure code is no date, however it's split up.
+        for code in ["2055.7/100.0", "2055. 7/10 0", "2055.7/10", "SA098 GR08 2055.7/100", "7/100.0", "2079-0/100-8"] {
+            #expect(parse(code, .back) == nil, "\(code)")
+        }
         // A dot-matrix backprint with a negative code before it.
         #expect(parse("9 +SC- 14.01.04", .back)?.date == .day(year: 2004, month: 1, day: 14))
         // Several orders work: the usual one here (day first), flagged.

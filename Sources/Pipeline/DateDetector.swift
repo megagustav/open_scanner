@@ -30,6 +30,19 @@ public enum DateDetector {
     /// (when it was printed), but a photo can't be printed before it was taken, and years between the two
     /// usually mean the camera's clock was never set: then the back's, flagged for a check.
     public static func ordered(front: Found?, back: Found?) -> [Found] {
+        // Prints being scanned are old: a recent date is far more likely a misreading. Keep it, but for a check,
+        // and behind a date from the years prints were made.
+        func checked(_ f: Found?) -> Found? {
+            guard let f, f.certain, !plausibleYears.contains(yearOf(f.date)) else { return f }
+            var g = Found(date: f.date, source: f.source, text: f.text, certain: false)
+            g.region = f.region
+            g.turns = f.turns
+            return g
+        }
+        let front = checked(front), back = checked(back)
+        if let f = front, let b = back, !plausibleYears.contains(yearOf(f.date)), plausibleYears.contains(yearOf(b.date)) {
+            return [b, f]
+        }
         guard let front, let back else { return [front, back].compactMap { $0 } }
         func months(_ d: PhotoDate) -> Int? {
             switch d {
@@ -54,17 +67,21 @@ public enum DateDetector {
     /// never upside down.
     public static func front(_ picture: RGBImage, upright: Bool = false) -> Found? {
         let (hit, share) = imprintPixels(picture)
-        if share > 0.00002,
-           let found = front(SevenSegment.read(mask: hit, width: picture.width, height: picture.height), upright: upright) {
-            return found
-        }
-        // Over red wood, a skin tone or a busy pattern the colour alone doesn't stand out: look for what's
-        // clearly redder than its surroundings instead.
+        let byColour = share > 0.00002
+            ? scoredFront(SevenSegment.read(mask: hit, width: picture.width, height: picture.height), upright: upright) : nil
+        if let byColour, byColour.found.certain { return byColour.found }
+        // Over red wood, a skin tone or a busy pattern the colour alone doesn't stand out, and a faint digit
+        // can drop out: look for what's clearly redder than its surroundings too, and keep the better reading.
         let contrast = imprintContrast(picture)
-        return front(SevenSegment.read(mask: contrast, width: picture.width, height: picture.height), upright: upright)
+        let byContrast = scoredFront(SevenSegment.read(mask: contrast, width: picture.width, height: picture.height), upright: upright)
+        return [byColour, byContrast].compactMap { $0 }.max { $0.score < $1.score }?.found
     }
 
     static func front(_ readings: [SevenSegment.Reading], upright: Bool) -> Found? {
+        scoredFront(readings, upright: upright)?.found
+    }
+
+    static func scoredFront(_ readings: [SevenSegment.Reading], upright: Bool) -> (found: Found, score: Int)? {
         // The right way up gives a valid date, ideally with the apostrophe before the year, in the imprint years.
         var best: (found: Found, score: Int)?
         // Every way up: the camera may have been held upside down, so even an upright picture's imprint can be.
@@ -95,7 +112,7 @@ public enum DateDetector {
                 }
             }
         }
-        return best?.found
+        return best
     }
 
     /// Where `found` was read, with some room around it, turned so it reads the right way up.
@@ -259,7 +276,7 @@ public enum DateDetector {
     }
 
     /// The back's date, read every way up, as printed and with dot-matrix print joined into strokes.
-    static func read(_ ink: RGBImage, closing lengths: [Int], plain: Bool = true) -> Found? {
+    static func read(_ ink: RGBImage, closing lengths: [Int], plain: Bool = true, maxSide: Int = 2400) -> Found? {
         // A date read more than once wins over a one-off misreading.
         var all: [(found: Found, confidence: Float)] = []
         for turns in 0..<4 {
@@ -269,7 +286,10 @@ public enum DateDetector {
             for length in lengths {
                 if let cg = closedVertically(turned, length: length), let closed = try? RGBImage(cgImage: cg) { images.append(closed) }
             }
-            for (line, box, confidence, upright) in images.flatMap({ recogniseLines($0, maxSide: 2400) }) {
+            for (line, box, confidence, upright) in images.flatMap({ recogniseLines($0, maxSide: maxSide) }) {
+                if ProcessInfo.processInfo.environment["DATELINES"] != nil {
+                    print("turn \(turns) up \(upright) \(String(format: "%.2f", confidence)) \(line)")
+                }
                 guard var found = parse([line], source: .back) else { continue }
                 found.region = SevenSegment.unturned(box, turns: turns)
                 // Text is read even when it's sideways or upside down; its corners say which way it runs.
@@ -279,8 +299,11 @@ public enum DateDetector {
         }
         // Text is sometimes read upside down too; the right way up is read with more confidence.
         let counts = Dictionary(grouping: all, by: { $0.found.date }).mapValues(\.count)
+        // Read one way up a date can look recent ("10.86" upside down as "98.01" or "01.2020"): an old one wins.
+        func old(_ f: Found) -> Int { plausibleYears.contains(yearOf(f.date)) ? 1 : 0 }
         return all.max { a, b in
-            (rank(a.found), counts[a.found.date] ?? 0, a.confidence) < (rank(b.found), counts[b.found.date] ?? 0, b.confidence)
+            (old(a.found), rank(a.found), counts[a.found.date] ?? 0, a.confidence)
+                < (old(b.found), rank(b.found), counts[b.found.date] ?? 0, b.confidence)
         }?.found
     }
 
@@ -328,15 +351,40 @@ public enum DateDetector {
     // MARK: Parsing text
 
     /// The best date in some lines of text, or nil.
+    /// Digits misread for one another (a faded segment, a smudged stamp).
+    static let lookAlikeDigits: [Character: [Character]] = [
+        "0": ["8", "6", "9"], "8": ["0", "3", "6", "9", "5"], "3": ["8", "9"], "5": ["6", "9", "3"],
+        "6": ["5", "8", "0"], "9": ["5", "8", "3", "0"], "1": ["7"], "7": ["1"],
+    ]
+
+    /// The same text with one digit read as a look-alike, where that still gives a date: for when the
+    /// rest of a scan says the date as read can't be right.
+    public static func lookAlikes(of found: Found) -> [Found] {
+        let chars = Array(found.text)
+        var out: [Found] = []
+        for (i, c) in chars.enumerated() {
+            for alt in lookAlikeDigits[c] ?? [] {
+                var v = chars
+                v[i] = alt
+                guard let f = parse([String(v)], source: found.source), !out.contains(where: { $0.date == f.date }) else { continue }
+                out.append(Found(date: f.date, source: found.source, text: found.text, certain: false,
+                                 region: found.region, turns: found.turns))
+            }
+        }
+        return out
+    }
+
     public static func parse(_ lines: [String], source: Source, dayFirst: Bool = localeIsDayFirst) -> Found? {
         var found: [Found] = []
         for raw in lines {
             let line = normalise(raw)
             found += threePart(line, raw: raw, source: source, dayFirst: dayFirst)
-            if source == .back { found += twoPart(line, raw: raw) + monthName(raw) }
+            if source == .back { found += twoPart(line, raw: raw) + monthName(raw) + wholeYear(line, raw: raw) }
         }
         // Most precise first, then a year when such dates were printed.
-        func score(_ f: Found) -> Int { rank(f) * 2 + (imprintYears.contains(yearOf(f.date)) ? 1 : 0) }
+        func score(_ f: Found) -> Int {
+            (plausibleYears.contains(yearOf(f.date)) ? 100 : 0) + rank(f) * 2 + (imprintYears.contains(yearOf(f.date)) ? 1 : 0)
+        }
         return found.max { score($0) < score($1) }
     }
 
@@ -350,7 +398,7 @@ public enum DateDetector {
             case "Z", "z": t.append("2")
             case "S", "s": t.append("5")
             case "B": t.append("8")
-            case "’", "‘", "`", "´", "ʼ", "′": t.append("'")
+            case "’", "‘", "`", "´", "ʼ", "′", "°", "º", "\"", "„", "“", "”": t.append("'")  // a stamp's apostrophe
             default: t.append(ch)
             }
         }
@@ -363,7 +411,18 @@ public enum DateDetector {
     }()
 
     /// Years when cameras printed dates on photos and prints carried lab dates.
-    static let imprintYears = 1975...2012
+    static let imprintYears = 1975...2007
+    /// Years the prints being scanned are likely from; later dates are more often misreadings.
+    public static let plausibleYears = 1950...2007
+
+    /// A year written on its own ("Kirmes 1987"): only one from the years prints were made.
+    static func wholeYear(_ line: String, raw: String) -> [Found] {
+        guard let re = try? NSRegularExpression(pattern: #"(?<![\d.,/'\-])(19\d\d|20\d\d)(?![\d.,/'\-])"#) else { return [] }
+        return re.matches(in: line, range: NSRange(line.startIndex..., in: line)).compactMap { m in
+            guard let r = Range(m.range(at: 1), in: line), let y = Int(line[r]), plausibleYears.contains(y) else { return nil }
+            return Found(date: .year(y), source: .back, text: raw, certain: true)
+        }
+    }
 
     /// Two-digit years on old prints: 70–99 are 19xx, 00–69 are 20xx.
     static func fullYear(_ y: Int) -> Int {
@@ -496,24 +555,33 @@ public enum DateDetector {
 
     /// Month and year on a backprint: "06.00", "12/97", "03.04" (taken as month.year), "6/1997".
     static func twoPart(_ line: String, raw: String) -> [Found] {
-        // Not part of a longer number or date ("24.11.92").
-        let pattern = #"(?<!\d)(?<!\d[.,/])(\d{1,4})\s?[./']\s?(\d{2,4})(?!\d)(?![.,/]\d)"#
+        // Kodak's exposure code ("2055.7/100.0", read as "2055. 7/10 0"): numbers, not a date.
+        if line.range(of: #"\d\s?/\s?1\s?0\s?0"#, options: .regularExpression) != nil
+            || line.range(of: #"\d{4}\s?[.,\-]\s?\d\s?/"#, options: .regularExpression) != nil { return [] }
+        // Not part of a longer number or date ("24.11.92"), even with a stray space in it.
+        let pattern = #"(?<!\d)(?<!\d[.,/\-])(?<!\d[.,/\-]\s)(\d{1,4})\s?([./'])\s?(\d{2,4})(?!\d)(?![.,/]\d)(?!\s\d)"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
         var out: [Found] = []
         for m in re.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
             func g(_ i: Int) -> String { Range(m.range(at: i), in: line).map { String(line[$0]) } ?? "" }
-            guard let a = Int(g(1)), let b = Int(g(2)) else { continue }
+            guard let a = Int(g(1)), let b = Int(g(3)) else { continue }
+            // Labs print the month with two digits ("01/24") or the year with an apostrophe ("1'93"); a bare
+            // "1/24" may be an index or a note: only a guess, below anything clearer on the photo.
+            let bare = g(1).count == 1 && g(2) != "'" && g(3).count == 2
+            // Written by hand, "4/22" is far more likely an index than a date: only one from the years prints
+            // were made counts, and only as a guess.
+            if bare && !plausibleYears.contains(fullYear(Int(g(3)) ?? 0)) { continue }
             var result: (y: Int, m: Int, certain: Bool)?
             if (1...12).contains(a) {
                 // Month first is what labs print; only certain when the other number can't be a month.
-                result = (b, a, b == 0 || b > 12 || g(2).count == 4)
+                result = (b, a, b == 0 || b > 12 || g(3).count == 4)
             } else if (1...12).contains(b) && g(1).count != 1 {
                 result = (a, b, true)
             }
             guard let r = result else { continue }
             let y = fullYear(r.y)
             guard valid(y, r.m, nil) else { continue }
-            out.append(Found(date: .month(year: y, month: r.m), source: .back, text: raw, certain: r.certain))
+            out.append(Found(date: .month(year: y, month: r.m), source: .back, text: raw, certain: r.certain && !bare))
         }
         return out
     }

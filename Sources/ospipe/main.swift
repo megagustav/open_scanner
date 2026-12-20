@@ -28,6 +28,13 @@ if args.first == "--streaks" {
     exit(0)
 }
 
+// ospipe --backtext FILE: what the back reader makes of the writing on a back (BACKLINES=1: every line).
+if args.first == "--backtext", args.count == 2 {
+    let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
+    print(BackReader.read(img))
+    exit(0)
+}
+
 // ospipe --backlines FILE: every line read on a back, plain and with dot-matrix print closed (debugging).
 if args.first == "--backlines", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))

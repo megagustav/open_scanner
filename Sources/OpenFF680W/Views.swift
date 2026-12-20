@@ -423,7 +423,7 @@ struct PhotoCell: View {
             // Always two lines tall, so the grid doesn't jump as captions change (while adding to Photos, say).
             Group {
             if item.state == .added {
-                Text("Added to Photos").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Color.clear  // the check mark says it
             } else if (item.state == .ready || item.state == .adding) && !flags.isEmpty {
                 Text(flags.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.orange).lineLimit(2).multilineTextAlignment(.center)
