@@ -243,12 +243,12 @@ final class ScanSession {
     private func readDate(_ item: PhotoItem, _ p: Pipeline.Prepared, options: Pipeline.Options) {
         item.readingDate = true
         item.dateTask = Task {
-            let found = await Task.detached(priority: .utility) { () -> [(DateDetector.Found, CGImage?)] in
+            let found = await ReadingQueue.run { () -> [(DateDetector.Found, CGImage?)] in
                 Pipeline.detectDates(p, options: options).map { f in
                     let source = f.source == .front ? p.picture : p.back
                     return (f, source.flatMap { DateDetector.crop(of: f, in: $0) }.map { $0.downscaled(maxSide: 600) })
                 }
-            }.value
+            }
             let candidates = found.map { f, crop in
                 DateCandidate(found: f, crop: crop.map { NSImage(cgImage: $0, size: .zero) })
             }
@@ -337,7 +337,7 @@ final class ScanSession {
     private func readBack(_ item: PhotoItem, _ back: RGBImage) {
         item.readingBack = true
         item.backTask = Task {
-            let result = await Task.detached(priority: .utility) { BackReader.read(back) }.value
+            let result = await ReadingQueue.run { BackReader.read(back) }
             var fixed = corrected(result)
             // Make it read as written: the Mac's language model fixes misread words, checked against the readings.
             // Read the same way every time isn't read right ("Erik a", "Frank furt"): every note is proofread, and
@@ -424,10 +424,12 @@ final class ScanSession {
 
     /// Text recognition needs about a minute of one-time setup in a newly installed app; do it quietly now.
     func warmUpTextRecognition() {
-        Task.detached(priority: .background) {
-            var px = [UInt8](repeating: 255, count: 64 * 64 * 4)
-            for i in stride(from: 0, to: px.count, by: 37) { px[i] = 0 }
-            _ = BackReader.read(RGBImage(width: 64, height: 64, pixels: px), angleStep: 360)
+        Task {
+            await ReadingQueue.run {
+                var px = [UInt8](repeating: 255, count: 64 * 64 * 4)
+                for i in stride(from: 0, to: px.count, by: 37) { px[i] = 0 }
+                _ = BackReader.read(RGBImage(width: 64, height: 64, pixels: px), angleStep: 360)
+            }
         }
     }
 
