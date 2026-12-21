@@ -22,13 +22,14 @@ public enum BackReader {
     static let paperBrands = ["AGFA", "KODAK", "FUJI", "FUJICOLOR", "KONICA", "ILFORD", "PRESTIGE", "PAPER", "CRYSTAL", "ARCHIVE", "POLAROID"]
 
     /// Share of sampled pixels dark enough to be ink. Paper logos are printed pale and stay below this.
-    public static func inkShare(_ image: RGBImage) -> Double {
+    /// - below: how dark counts as ink (110: pen; 160: pencil too).
+    public static func inkShare(_ image: RGBImage, below: UInt8 = 110) -> Double {
         var dark = 0, total = 0
         image.pixels.withUnsafeBufferPointer { px in
             for y in stride(from: 0, to: image.height, by: 3) {
                 for x in stride(from: 0, to: image.width, by: 3) {
                     let i = (y * image.width + x) * 4
-                    if max(px[i], px[i + 1], px[i + 2]) < 110 { dark += 1 }
+                    if max(px[i], px[i + 1], px[i + 2]) < below { dark += 1 }
                     total += 1
                 }
             }
@@ -99,10 +100,24 @@ public enum BackReader {
     /// - angleStep: only used when the writing has no clear direction (then the back is read at several rotations).
     /// - maxSide: reading size; 1200 px read thick marker best in tests (3 of 3 scans, against 2 of 3 at 1600).
     public static func read(_ back: RGBImage, angleStep: Double = 45, maxSide: Int = 1200) -> Result {
+        let raw = readRaw(back, angleStep: angleStep, maxSide: maxSide)
+        guard case let .suggestion(text, alternatives, sure) = raw else { return raw }
+        let tidy = CaptionCleanup.tidy(text)
+        guard tidy.filter(\.isLetter).count >= 2, !CaptionCleanup.isOnlyWatermark(text) else { return .blank }
+        // Only pale marks on the back, and the text all in capitals: a faded stamp, not a pencil note.
+        let letters = text.filter(\.isLetter)
+        let border = max(back.width, back.height) * 3 / 100
+        if inkShare(withoutStickers(back.trimmed(by: border))) < 0.0005, Double(letters.filter(\.isUppercase).count) >= 0.85 * Double(letters.count) { return .blank }
+        let others = alternatives.map(CaptionCleanup.tidy).filter { !$0.isEmpty && $0 != tidy }
+        return .suggestion(tidy, alternatives: Array(NSOrderedSet(array: others).array as! [String]), sure: sure)
+    }
+
+    static func readRaw(_ back: RGBImage, angleStep: Double, maxSide: Int) -> Result {
         // Ignore a 3% border: the scanner's crop can leave a dark edge.
         let border = max(back.width, back.height) * 3 / 100
         let inner = withoutStickers(back.trimmed(by: border))
-        if inkShare(inner) < 0.0005 { return .blank }
+        // Pencil is pale: grey strokes count too ("May 31, 1989 Wießenhasel…" in soft pencil had almost no dark ink).
+        if inkShare(inner) < 0.0005 && inkShare(inner, below: 160) < 0.001 { return .blank }
 
         // Most notes are written along an edge: read the back a quarter turn at a time, at full detail, and keep
         // the clearest reading whole, line by line. A long note ("May 31, 1989 – Home of the Wenks in …") reads

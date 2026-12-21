@@ -63,7 +63,38 @@ if args.first == "--stickers" {
 if args.first == "--backtext", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
     let side = Int(ProcessInfo.processInfo.environment["BACKSIDE"] ?? "") ?? 1200
-    print(BackReader.read(img, maxSide: side))
+    let result = BackReader.read(img, maxSide: side)
+    print(result)
+    if ProcessInfo.processInfo.environment["PROOF"] != nil, case let .suggestion(text, alts, _) = result {
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached { print("proof:", await Proofreader.proofread(text, readings: alts) ?? "—"); sem.signal() }
+        while sem.wait(timeout: .now() + 0.05) == .timedOut { RunLoop.main.run(until: Date() + 0.05) }
+    }
+    exit(0)
+}
+
+// ospipe --batchtext FILE…: every back read, names fixed across the notes, then proofread (as the app does).
+if args.first == "--batchtext" {
+    var notes: [(String, String, [String])] = []
+    for f in args.dropFirst() {
+        let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: f)))
+        if case let .suggestion(text, alts, sure) = BackReader.read(img) {
+            notes.append(((f as NSString).lastPathComponent, text, [text] + alts))
+        }
+    }
+    for (i, (name, text, readings)) in notes.enumerated() {
+        let others = CaptionCleanup.names(in: notes.enumerated().filter { $0.offset != i }.map(\.element.1))
+        var out = text
+        if !readings.isEmpty {
+            let named = CaptionCleanup.harmonised(text, names: others)
+            let sem = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var proof: String?
+            Task.detached { proof = await Proofreader.proofread(named, readings: readings); sem.signal() }
+            while sem.wait(timeout: .now() + 0.05) == .timedOut { RunLoop.main.run(until: Date() + 0.05) }
+            out = CaptionCleanup.harmonised(proof ?? named, names: others)
+        }
+        print("\(name)\n  read: \(text)\n  now:  \(out)")
+    }
     exit(0)
 }
 

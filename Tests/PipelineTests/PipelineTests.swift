@@ -362,6 +362,14 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("no date here", .front) == nil)
     }
 
+    @MainActor @Test func proofreadingIsChecked() {
+        // The proofreader's changes are checked: no marks, numbers or possessives lost, nothing made up.
+        #expect(Proofreader.checked("Katie Santori years old at Catherman home", against: "Katie (?) Santori-4 yeers old at Catherman's home", readings: [])
+                == "Katie (?) Santori-4 years old at Catherman's home")
+        #expect(Proofreader.checked("Dorothy and Jack", against: "Dorothy and Jaj", readings: []) == "Dorothy and Jaj")
+        #expect(Proofreader.checked("on top of Conyngham Mountain", against: "on top of Conyngham Mauntron", readings: []) == "on top of Conyngham Mountain")
+    }
+
     @Test func readsBackprints() throws {
         #expect(parse("06.00 < 1 > P3", .back)?.date == .month(year: 2000, month: 6))
         #expect(parse("06.00 < 1 > P3", .back)?.certain == true)
@@ -420,6 +428,27 @@ func fixture(_ name: String) throws -> RGBImage {
         // Names the language model split are joined again; a split at a capital stays.
         #expect(BackReader.rejoined("Shirley Cather man", as: "Shirley Catherman") == "Shirley Catherman")
         #expect(BackReader.rejoined("Elisabeth Meykranz", as: "ElisabethMeykranz") == "Elisabeth Meykranz")
+        // Caption tidying: bullets, the paper's watermark scraps, all capitals.
+        #expect(CaptionCleanup.tidy("• Paul and Ruth in the home. URI ded dad pox ACTI 'URE") == "Paul and Ruth in the home.")
+        #expect(CaptionCleanup.tidy("Catherman's porch, Conyngham, Pa + D ored soded BOOM") == "Catherman's porch, Conyngham, Pa")
+        #expect(CaptionCleanup.tidy("in the Reisenweavers dining room. Pennsylvania jeded NUF ONE NUFACTURE") == "in the Reisenweavers dining room. Pennsylvania")
+        #expect(CaptionCleanup.tidy("Ellen Wenk, Irene, USA trip") == "Ellen Wenk, Irene, USA trip")
+        #expect(CaptionCleanup.tidy("in Conyngham, TURE DA Pennsylvania") == "in Conyngham, Pennsylvania")
+        #expect(CaptionCleanup.sentenceCase("HOME OF THE WENKS. OUR FIRST DAY") == "Home of the wenks. Our first day")
+        // Names that recur in the batch fix near-misses, and words split in two.
+        let names = CaptionCleanup.names(in: ["Ellen and Erika Wenk", "Erika Wenk in Frankfurt", "from Frankfurt, Erika"])
+        #expect(CaptionCleanup.harmonised("Ellen Menk met Erik a at Frank furt Airport", names: names)
+                == "Ellen Wenk met Erika at Frankfurt Airport")
+        #expect(CaptionCleanup.harmonised("where Ellen and Erika Went met us", names: ["Wenk": 9, "Went": 2, "Erika": 4, "Ellen": 9])
+                == "where Ellen and Erika Wenk met us")
+        #expect(CaptionCleanup.harmonised("in Relsenweaver's home", names: ["Reisenweaver": 2]) == "in Reisenweaver's home")
+        // Handwritten months, an unreadable day, a 3 read as 8.
+        #expect(DateDetector.parse(["Jeely 4, 1987"], source: .back)?.date == .day(year: 1987, month: 7, day: 4))
+        #expect(DateDetector.parse(["Jeely 4, 1987"], source: .back)?.certain == false)
+        #expect(DateDetector.parse(["Peter 12, 1987"], source: .back) == nil)
+        #expect(DateDetector.parse(["June 1?1987"], source: .back)?.date == .month(year: 1987, month: 6))
+        #expect(DateDetector.parse(["May 81,1989"], source: .back)?.date == .day(year: 1989, month: 5, day: 31))
+        #expect(DateDetector.removingDates("Trely 12, 19 87 George Meikrantz") == "George Meikrantz")
         // A "+" by hand is read as a lone "t".
         #expect(BackReader.plusSigns("their mother t grandmother") == "their mother + grandmother")
         // Fixes the user made are learned, and applied to later backs with their punctuation.

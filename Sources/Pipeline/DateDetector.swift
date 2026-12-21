@@ -14,7 +14,7 @@ public enum DateDetector {
     public enum Source: String, Sendable { case front, back }
 
     public struct Found: Sendable, Equatable {
-        public let date: PhotoDate
+        public var date: PhotoDate
         public let source: Source
         /// The text it was read from.
         public let text: String
@@ -396,6 +396,11 @@ public enum DateDetector {
                 < (old(b.found), rank(b.found), counts[b.found.date] ?? 0, b.confidence)
         })?.found else { return nil }
         best.confidence = all.filter { $0.found.date == best.date }.map(\.confidence).max() ?? 0
+        // A handwritten date whose day reads differently each time ("July 11" as 1, 4 and 14): the month only.
+        if !best.certain, case let .day(year, month, day) = best.date,
+           all.contains(where: { if case let .day(y, m, d) = $0.found.date { return y == year && m == month && d != day }; return false }) {
+            best.date = .month(year: year, month: month)
+        }
         return best
     }
 
@@ -613,7 +618,7 @@ public enum DateDetector {
     static func dayMonthName(_ raw: String) -> [Found] {
         let patterns = [
             // The day and the year are kept apart by a comma, a space or an apostrophe ("Juni 2001" is no day).
-            (#"(\p{L}{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\.?(?:\s*,\s*|\s+|\s*['’]\s*)(\d{4}|\d{2})(?!\d)"#, monthFirst: true),
+            (#"(\p{L}{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\.?(?:\s*,\s*|\s+|\s*['’]\s*)(\d{4}|19\s\d\d|\d{2})(?!\d)"#, monthFirst: true),
             (#"(?<!\d)(\d{1,2})\.?\s*(\p{L}{3,})\.?\s*,?\s*['’]?(\d{4}|\d{2})(?!\d)"#, monthFirst: false),
         ]
         var out: [Found] = []
@@ -622,13 +627,34 @@ public enum DateDetector {
             for m in re.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
                 func g(_ i: Int) -> String { Range(m.range(at: i), in: raw).map { String(raw[$0]) } ?? "" }
                 let name = monthFirst ? g(1) : g(2), dayText = monthFirst ? g(2) : g(1)
-                guard let d = Int(dayText), let y = Int(g(3)) else { continue }
+                guard let d = Int(dayText), let y = Int(g(3).filter(\.isNumber)) else { continue }
                 let year = fullYear(y)
                 // Only a real month name (one letter off at most), not any word before a number.
-                guard let month = monthNames.first(where: { $0.0 == name.uppercased().folding(options: .diacriticInsensitive, locale: nil) })?.1
-                        ?? nearestMonth(name),
-                      valid(year, month, d) else { continue }
-                out.append(Found(date: .day(year: year, month: month, day: d), source: .back, text: raw, certain: true))
+                let exact = monthNames.first(where: { $0.0 == name.uppercased().folding(options: .diacriticInsensitive, locale: nil) })?.1
+                    ?? nearestMonth(name)
+                // A handwritten month further off ("Jeely", "Tuely" for July): only in a full date with a
+                // four-digit year, and never sure.
+                let written = exact == nil && g(3).filter(\.isNumber).count == 4 ? handwrittenMonth(name) : nil
+                guard let month = exact ?? written, valid(year, month, 1) else { continue }
+                if valid(year, month, d) {
+                    out.append(Found(date: .day(year: year, month: month, day: d), source: .back, text: raw, certain: exact != nil))
+                } else if g(3).filter(\.isNumber).count == 4 {
+                    // No such day: a handwritten 3 read as 8 ("May 81,1989"), or the month alone. Never sure.
+                    let three = dayText.count == 2 && dayText.first == "8" ? Int("3" + dayText.dropFirst()) : nil
+                    let date: PhotoDate = three.map { valid(year, month, $0) } == true
+                        ? .day(year: year, month: month, day: three!) : .month(year: year, month: month)
+                    out.append(Found(date: date, source: .back, text: raw, certain: false))
+                }
+            }
+        }
+        // A day that can't be made out ("June 1?1987"): the month and year.
+        if out.isEmpty, let re = try? NSRegularExpression(pattern: #"(\p{L}{3,})\.?\s+\d{0,2}\s*[?!]\s*,?\s*(19\d\d|20\d\d)(?!\d)"#),
+           let m = re.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+           let nr = Range(m.range(at: 1), in: raw), let yr = Range(m.range(at: 2), in: raw), let year = Int(raw[yr]) {
+            let name = String(raw[nr])
+            if let month = monthNames.first(where: { $0.0 == name.uppercased() })?.1 ?? nearestMonth(name) ?? handwrittenMonth(name),
+               valid(year, month, 1) {
+                out.append(Found(date: .month(year: year, month: month), source: .back, text: raw, certain: false))
             }
         }
         return out
@@ -639,10 +665,11 @@ public enum DateDetector {
     public static func removingDates(_ line: String) -> String {
         let month = #"\p{L}{3,}\.?"#
         let patterns = [
-            month + #"\s+\d{1,2}(?:st|nd|rd|th)?\.?(?:\s*,\s*|\s+|\s*['’]\s*)(?:\d{4}|\d{2})(?!\d)"#,  // May 31, 1989
+            month + #"\s+\d{1,2}(?:st|nd|rd|th)?\.?(?:\s*,\s*|\s+|\s*['’]\s*)(?:\d{4}|19\s\d\d|\d{2})(?!\d)"#,  // May 31, 1989
             #"(?<!\d)\d{1,2}\.?\s*"# + month + #"\s*,?\s*['’]?(?:\d{4}|\d{2})(?!\d)"#,  // 31. Mai 1989
             #"(?<![\d.])\d{1,2}\s*([./\-])\s*\d{1,2}\s*\1\s*(?:\d{4}|\d{2})(?![\d.])"#,  // 24.11.92
             month + #"\s*['’]?\s*(?:19|20)\d\d(?!\d)"#,  // Juni 1999
+            month + #"\s+\d{0,2}\s*[?!]\s*,?\s*(?:19|20)\d\d(?!\d)"#,  // June 1?1987
         ]
         var out = line
         for p in patterns {
@@ -703,6 +730,36 @@ public enum DateDetector {
         let ranked = best.sorted { $0.value < $1.value }
         guard let first = ranked.first else { return nil }
         if ranked.count > 1 && ranked[1].value == first.value { return nil }
+        return first.key
+    }
+
+    /// Letters handwriting makes look alike (J and T, u and ee, y and g), for months read off handwriting.
+    static let handLookAlike: Set<String> = ["JT", "EU", "EL", "LY", "GY", "RU", "AU", "IL", "MN", "AO", "CE", "AE", "BR", "PR"]
+
+    /// The month a handwritten word most likely is: look-alike letters cost half, and the nearest month has
+    /// to win clearly.
+    static func handwrittenMonth(_ word: String) -> Int? {
+        let w = Array(word.uppercased().folding(options: .diacriticInsensitive, locale: nil))
+        guard (3...9).contains(w.count), w.allSatisfy(\.isLetter) else { return nil }
+        func cost(_ a: Character, _ b: Character) -> Double {
+            a == b ? 0 : handLookAlike.contains(String([a, b]).sorted().map(String.init).joined()) ? 0.5 : 1
+        }
+        var scores: [Int: Double] = [:]
+        for (name, month) in monthNames where name.count >= 3 {
+            let n = Array(name)
+            var prev = (0...n.count).map(Double.init)
+            for i in 1...w.count {
+                var cur = [Double(i)] + Array(repeating: 0, count: n.count)
+                for j in 1...n.count {
+                    cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost(w[i - 1], n[j - 1]))
+                }
+                prev = cur
+            }
+            scores[month] = min(scores[month] ?? .infinity, prev[n.count])
+        }
+        let ranked = scores.sorted { $0.value < $1.value }
+        guard let first = ranked.first, first.value <= min(2.5, Double(w.count) / 2),
+              ranked.count < 2 || ranked[1].value - first.value >= 1 else { return nil }
         return first.key
     }
 

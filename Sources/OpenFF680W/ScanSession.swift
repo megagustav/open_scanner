@@ -338,7 +338,36 @@ final class ScanSession {
         item.readingBack = true
         item.backTask = Task {
             let result = await Task.detached(priority: .utility) { BackReader.read(back) }.value
-            item.applyBack(corrected(result))
+            var fixed = corrected(result)
+            // Make it read as written: the Mac's language model fixes misread words, checked against the readings.
+            // Read the same way every time isn't read right ("Erik a", "Frank furt"): every note is proofread, and
+            // one the model changed is no longer sure. Names from the batch are fixed either way.
+            if case let .suggestion(text, alternatives, sure) = fixed {
+                let named = CaptionCleanup.harmonised(text, names: batchNames(except: item))
+                let proofread = await Proofreader.proofread(named, readings: [text] + alternatives) ?? named
+                fixed = .suggestion(CaptionCleanup.harmonised(proofread, names: batchNames(except: item)),
+                                    alternatives: alternatives, sure: sure && proofread == named)
+            }
+            item.applyBack(fixed)
+            harmoniseOthers(than: item)
+        }
+    }
+
+    // MARK: Names across the batch
+
+    /// Names in the other photos' notes, counted once per note.
+    private func batchNames(except item: PhotoItem) -> [String: Int] {
+        CaptionCleanup.names(in: items.filter { $0.id != item.id }.map { $0.captionOverride ?? $0.backText })
+    }
+
+    /// Once a note is read, its names can fix near-misses in the others not yet touched ("Menk" → "Wenk").
+    private func harmoniseOthers(than item: PhotoItem) {
+        for other in items where other.id != item.id && other.captionOverride == nil && !other.backSuggestion.isEmpty
+            && other.backText == other.backSuggestion {
+            let fixed = CaptionCleanup.harmonised(other.backText, names: batchNames(except: other))
+            guard fixed != other.backText else { continue }
+            other.backText = fixed
+            other.backSuggestion = fixed
         }
     }
 

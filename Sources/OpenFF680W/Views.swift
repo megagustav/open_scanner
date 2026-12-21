@@ -193,7 +193,7 @@ struct PhotoGrid: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 14)], spacing: 14) {
                     ForEach(session.items) { item in
                         PhotoCell(item: item, flags: item.flags(),
-                                  selected: session.selection.contains(item.id), size: size)
+                                  selected: session.selection.contains(item.id), active: gridFocused, size: size)
                             .onTapGesture { select(item) }
                             .contextMenu { menu(for: item) }
                             .photoDrag(item.id, session: session)
@@ -250,6 +250,14 @@ struct PhotoGrid: View {
                 return .handled
             }
             .quickLookPreview($quickLookURL, in: quickLookURLs)
+            // Stepping through Quick Look with the arrow keys moves the selection along, so closing it leaves the
+            // last photo shown selected (within a selection of several, the selection stays and the anchor moves).
+            .onChange(of: quickLookURL) { _, url in
+                guard let folder = url?.deletingLastPathComponent().standardizedFileURL.path,
+                      let shown = session.items.first(where: { $0.folder.standardizedFileURL.path == folder }) else { return }
+                if session.selection.count <= 1 { session.selection = [shown.id] }
+                session.selectionAnchor = shown.id
+            }
             .onDeleteCommand { session.remove(session.selection) }
             .contextMenu {
                 if session.items.contains(where: { $0.state == .added }) {
@@ -383,6 +391,8 @@ struct PhotoCell: View {
     let item: PhotoItem
     let flags: [String]
     let selected: Bool
+    /// Whether the grid has focus: when another part of the window does, the selection shows in grey (as in Finder).
+    var active = true
     var size: Double = 170
     /// The thumbnail fades in the first time it's shown (not again when scrolled back into view).
     @State private var revealed = false
@@ -412,7 +422,7 @@ struct PhotoCell: View {
                             item.thumbnailShown = true
                             withAnimation(.easeInOut(duration: 0.45)) { revealed = true }
                         }
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(selected ? Color.accentColor : .clear, lineWidth: 3))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(selected ? (active ? Color.accentColor : Color.secondary.opacity(0.6)) : .clear, lineWidth: 3))
                 } else if case .failed(let why) = item.state {
                     Label(why, systemImage: "xmark.octagon").font(.caption).padding()
                 }
