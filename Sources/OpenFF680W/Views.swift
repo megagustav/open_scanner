@@ -15,8 +15,11 @@ struct ContentView: View {
                 PhotoGrid(session: session)
                     .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor))
-                Inspector(session: session)
-                    .frame(minWidth: sideWidth, maxWidth: sideWidth, maxHeight: .infinity)
+                // Nothing to show details of until the first photo comes in.
+                if !session.items.isEmpty {
+                    Inspector(session: session)
+                        .frame(minWidth: sideWidth, maxWidth: sideWidth, maxHeight: .infinity)
+                }
             }
             StatusBar(session: session)
         }
@@ -186,7 +189,7 @@ struct PhotoGrid: View {
     var body: some View {
         if session.items.isEmpty {
             ContentUnavailableView("No scans yet", systemImage: "photo.stack",
-                                   description: Text("Put photos in the feeder, face down, and press Scan."))
+                                   description: Text("Put photos in the feeder and press Scan."))
         } else {
             ScrollViewReader { scroller in
             ScrollView {
@@ -449,9 +452,12 @@ struct PhotoCell: View {
             .onChange(of: item.thumbnail == nil) { _, cleared in if cleared { revealed = false } }
 
             // Always two lines tall, so the grid doesn't jump as captions change (while adding to Photos, say).
-            Group {
+            // A ZStack with something always in it: an empty Group would drop its frame, and the cell, shorter
+            // while it's processed, would sit lower in its row until the caption came.
+            ZStack(alignment: .top) {
+            Color.clear
             if item.state == .added {
-                Color.clear  // the check mark says it
+                // the check mark says it
             } else if (item.state == .ready || item.state == .adding) && !flags.isEmpty {
                 Text(flags.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.orange).lineLimit(2).multilineTextAlignment(.center)
@@ -459,6 +465,7 @@ struct PhotoCell: View {
                 Text(item.backText.isEmpty ? "Ready" : item.backText).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             }
+            .frame(maxWidth: .infinity)
             .frame(height: 26, alignment: .top)
         }
     }
