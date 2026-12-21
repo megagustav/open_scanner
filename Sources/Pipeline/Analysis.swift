@@ -47,10 +47,38 @@ public enum SidePicker {
         return total > 0 ? Double(count) / Double(total) : 0
     }
 
-    /// Index (0 or 1) of the side that holds the picture: the one with more colour and detail. Fed picture-side
-    /// out as the FF-680W asks, the picture is the second side; that decides when the two are close.
+    /// Share of the side that's away from its paper: pixels far from the side's most common colour (the paper,
+    /// whatever its tint: white, cream, pink), measured on a coarse grid. A back is mostly paper with a little ink;
+    /// a picture, colour or black-and-white, is mostly not one flat colour.
+    public static func offPaperScore(_ image: RGBImage) -> Double {
+        let step = 6
+        var samples: [(Int, Int, Int)] = []
+        image.pixels.withUnsafeBufferPointer { px in
+            for y in stride(from: image.height / 20, to: image.height - image.height / 20, by: step) {
+                for x in stride(from: image.width / 20, to: image.width - image.width / 20, by: step) {
+                    let i = (y * image.width + x) * 4
+                    samples.append((Int(px[i]), Int(px[i + 1]), Int(px[i + 2])))
+                }
+            }
+        }
+        guard !samples.isEmpty else { return 0 }
+        // The paper: the most common colour, in coarse bins.
+        var bins: [Int: Int] = [:]
+        for (r, g, b) in samples { bins[(r / 16) << 8 | (g / 16) << 4 | (b / 16), default: 0] += 1 }
+        let top = bins.max { $0.value < $1.value }!.key
+        let pr = (top >> 8 & 15) * 16 + 8, pg = (top >> 4 & 15) * 16 + 8, pb = (top & 15) * 16 + 8
+        let off = samples.filter { (r, g, b) in
+            let d = (r - pr) * (r - pr) + (g - pg) * (g - pg) + (b - pb) * (b - pb)
+            return d > 40 * 40
+        }.count
+        return Double(off) / Double(samples.count)
+    }
+
+    /// Index (0 or 1) of the side that holds the picture: the one less like plain paper. Colour alone misleads
+    /// with old prints: a tinted back (pink, cream) looks colourful, a sepia or black-and-white picture doesn't.
+    /// Fed picture-side out as the FF-680W asks, the picture is the second side; that decides when they're close.
     public static func pictureIndex(_ a: RGBImage, _ b: RGBImage) -> Int {
-        let sa = detailScore(a), sb = detailScore(b)
+        let sa = offPaperScore(a), sb = offPaperScore(b)
         if abs(sa - sb) < 0.02 { return 1 }
         return sa > sb ? 0 : 1
     }

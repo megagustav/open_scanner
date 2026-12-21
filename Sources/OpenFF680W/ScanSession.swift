@@ -324,7 +324,7 @@ final class ScanSession {
             let date = PhotoDate.day(year: only.year, month: only.month, day: day)
             if filled && item.dateOverride == date { continue }
             var found = DateDetector.Found(date: date, source: .back, text: "From the other photos in this scan",
-                                           certain: only.count >= 3)
+                                           certain: only.count >= 3 && imprint.certain)
             found.time = imprint.time
             item.use(found)
             item.filledFromSeries = true
@@ -338,7 +338,38 @@ final class ScanSession {
         item.readingBack = true
         item.backTask = Task {
             let result = await Task.detached(priority: .utility) { BackReader.read(back) }.value
-            item.applyBack(result)
+            item.applyBack(corrected(result))
+        }
+    }
+
+    // MARK: Learning from caption fixes
+
+    /// Fixes the user made to text read off backs ("Wie Benhasel" → "Weißenhasel"), kept between launches.
+    private(set) var corrections: [String: String] =
+        UserDefaults.standard.dictionary(forKey: "captionCorrections") as? [String: String] ?? [:]
+
+    private func corrected(_ result: BackReader.Result) -> BackReader.Result {
+        guard case let .suggestion(text, alternatives, sure) = result else { return result }
+        return .suggestion(CaptionCorrections.apply(text, corrections),
+                           alternatives: alternatives.map { CaptionCorrections.apply($0, corrections) }, sure: sure)
+    }
+
+    /// Learns from what the user changed in a photo's text from the back, and fixes the same misreading in the
+    /// other photos whose text hasn't been touched.
+    func learnCorrections(from item: PhotoItem) {
+        guard !item.backSuggestion.isEmpty else { return }
+        let kept = [item.captionOverride ?? item.batch.caption, item.backText]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " — ")
+        let learned = CaptionCorrections.learn(read: item.backSuggestion, kept: kept)
+        guard !learned.isEmpty else { return }
+        corrections.merge(learned) { _, new in new }
+        UserDefaults.standard.set(corrections, forKey: "captionCorrections")
+        for other in items where other.id != item.id && other.captionOverride == nil
+            && !other.backSuggestion.isEmpty && other.backText == other.backSuggestion {
+            let fixed = CaptionCorrections.apply(other.backSuggestion, learned)
+            other.backText = fixed
+            other.backSuggestion = fixed
+            other.backAlternatives = other.backAlternatives.map { CaptionCorrections.apply($0, learned) }
         }
     }
 
@@ -394,13 +425,15 @@ final class ScanSession {
         let batch = Self.keywordList(item.batch.keywords).filter { !item.removedKeywords.contains($0) }
         return PhotoMetadata(date: date, time: when, location: item.ownLocation ? item.locationOverride : item.batch.location,
                              caption: text.joined(separator: " — "),
-                             keywords: batch + item.extraKeywords + [item.scanBatch])
+                             // Only keywords that work as filters: no scan time (it says nothing about the photo).
+                             keywords: batch + item.extraKeywords)
     }
 
     /// Adds the ready photos to Photos: all of them, or only `ids`.
     func addToPhotos(_ ids: Set<PhotoItem.ID>? = nil) {
         let toAdd = readyItems.filter { ids?.contains($0.id) ?? true }
         guard !toAdd.isEmpty, !isAdding else { return }
+        for item in toAdd { learnCorrections(from: item) }
         guard toAdd.allSatisfy({ $0.dateOverride != nil || $0.batch.date != nil }) else {
             error = "A photo's date isn't valid. Use year, year + month, or a full date."; return
         }

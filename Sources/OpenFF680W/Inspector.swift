@@ -172,35 +172,6 @@ struct ItemInspector: View {
                             preview(back, side: .back)
                         }
                     }
-                    if item.settings.readBacks {
-                    // Only the user's own edits count as checked (not the suggestion being filled in).
-                    TextField("Text from the back", text: Binding(
-                        get: { item.backText },
-                        set: { item.backText = $0; item.backChecked = true }),
-                              prompt: Text("Text from the back"), axis: .vertical)
-                        .lineLimit(1...4).labelsHidden()
-                    if !item.backAlternatives.isEmpty {
-                        HStack {
-                            Text("Also read:").font(.caption).foregroundStyle(.secondary)
-                            ForEach(item.backAlternatives, id: \.self) { alt in
-                                Button(alt) { item.backText = alt; item.backChecked = true }.buttonStyle(.link).font(.caption)
-                            }
-                        }
-                    }
-                    switch item.backResult {
-                    case .blank?: NoteText("Nothing written on the back.")
-                    case .unreadable?: NoteText("Writing found, but it couldn't be read. Type it in, or leave it empty.")
-                    case .suggestion?:
-                        if !item.backChecked { Button("Text is correct") { item.backChecked = true } }
-                    case nil:
-                        if item.readingBack {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                NoteText("Reading the writing on the back…")
-                            }
-                        }
-                    }
-                    }
                 } header: {
                     SectionHeaderToggle(title: "Import Back of Photo", toggle: "Import back of photo", isOn: $item.importBack,
                                         help: "Also add the back to Photos, as its own photo")
@@ -208,13 +179,23 @@ struct ItemInspector: View {
                 }
             }
 
-            // Show the batch caption and keywords until this photo is given its own.
+            // One caption: the scan's caption and what's written on the back, as it goes to Photos. Typing in it
+            // makes it this photo's own.
             Section("Caption") {
-                CaptionField(caption: Binding(get: { item.captionOverride ?? item.batch.caption },
-                                              set: { item.captionOverride = $0 == item.batch.caption ? nil : $0 }),
+                CaptionField(caption: Binding(get: { fullCaption },
+                                              set: { new in
+                                                  guard new != fullCaption else { return }
+                                                  item.captionOverride = new
+                                                  item.backText = ""
+                                                  item.backChecked = true
+                                              }),
                              prompt: "Caption for this photo")
+                if item.settings.readBacks { BackReading(item: item) }
                 if item.captionOverride != nil {
-                    Button("Use Batch Caption") { item.captionOverride = nil }
+                    Button(item.backSuggestion.isEmpty ? "Use Batch Caption" : "Undo Changes") {
+                        item.captionOverride = nil
+                        item.backText = item.backSuggestion
+                    }
                 }
             }
             Section("Keywords") {
@@ -237,10 +218,20 @@ struct ItemInspector: View {
         .panel("Details")
         .quickLookPreview($quickLookURL, in: quickLookURLs)
         .onAppear(perform: loadDateFields)
-        .onChange(of: item.id) { loadDateFields(); focused = nil; files = [:] }
+        .onChange(of: item.id) { old, _ in
+            // Leaving a photo: learn from what was fixed in its text from the back.
+            if let previous = session.items.first(where: { $0.id == old }) { session.learnCorrections(from: previous) }
+            loadDateFields(); focused = nil; files = [:]
+        }
         // A printed date read in the background arrives after the panel is shown.
         .onChange(of: item.detectedDate?.date) { loadDateFields() }
         .onChange(of: item.dateCandidates.count) { loadDateFields() }
+    }
+
+    /// The caption as it goes to Photos: the scan's (or this photo's own), then what's written on the back.
+    private var fullCaption: String {
+        [item.captionOverride ?? item.batch.caption, item.backText]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " — ")
     }
 
     private func loadDateFields() {
@@ -427,6 +418,47 @@ struct DateCandidates: View {
                 .disabled(item.dateCandidates.count == 1)
                 .help(c.found.source == .front ? "Printed on the front" : "Printed on the back")
             }
+        }
+    }
+}
+
+/// Under the caption: how reading the back went, other readings to pick from, and "Text is correct".
+struct BackReading: View {
+    @Bindable var item: PhotoItem
+
+    var body: some View {
+        if item.readingBack {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                NoteText("Reading the writing on the back…")
+            }
+        }
+        switch item.backResult {
+        case .unreadable?: NoteText("Writing found on the back, but it couldn't be read. Type it in, or leave it empty.")
+        case .suggestion?:
+            if !item.backAlternatives.isEmpty && item.captionOverride == nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    NoteText("Also read on the back:")
+                    ForEach(item.backAlternatives, id: \.self) { alt in
+                        Button { item.backText = alt; item.backChecked = true } label: {
+                            Text(alt).font(.caption).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .buttonStyle(.link)
+                        .help("Use this reading")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !item.backChecked {
+                HStack {
+                    NoteText("Read from the back: check it against the picture above.")
+                    Spacer()
+                    Button("Text is correct") { item.backChecked = true }
+                }
+            }
+        default: EmptyView()
         }
     }
 }

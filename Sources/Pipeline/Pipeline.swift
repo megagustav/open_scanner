@@ -120,7 +120,7 @@ public enum Pipeline {
         if options.readBack, let back {
             backResult = BackReader.read(back)
             switch backResult {
-            case .suggestion: flags.append(.reviewBackText)
+            case let .suggestion(_, _, sure): if !sure { flags.append(.reviewBackText) }
             case .unreadable: flags.append(.backUnreadable)
             default: break
             }

@@ -28,6 +28,8 @@ final class PhotoItem: Identifiable {
 
     /// Text for the caption, from the back; prefilled with the suggestion.
     var backText = ""
+    /// The text as read off the back (with learned fixes), to learn from what the user changes in it.
+    var backSuggestion = ""
     /// A camera's day-and-time imprint ("18 17:31") with no month and year found for it.
     var imprintDayTime: DateCandidate?
     var backAlternatives: [String] = []
@@ -126,9 +128,11 @@ final class PhotoItem: Identifiable {
         guard first else { return }  // a manual rotation keeps the back and any edited text
         backThumbnail = p.back.map { NSImage(cgImage: $0.downscaled(maxSide: 900), size: .zero) }
         backResult = p.backResult
-        if case let .suggestion(text, alternatives)? = p.backResult {
+        if case let .suggestion(text, alternatives, sure)? = p.backResult {
             backText = text
+            backSuggestion = text
             backAlternatives = alternatives
+            if sure { backChecked = true }
         }
         state = .ready
     }
@@ -136,9 +140,12 @@ final class PhotoItem: Identifiable {
     func applyBack(_ result: BackReader.Result) {
         readingBack = false
         backResult = result
-        if case let .suggestion(text, alternatives) = result, !backChecked {
+        if case let .suggestion(text, alternatives, sure) = result, !backChecked {
             backText = text
+            backSuggestion = text
             backAlternatives = alternatives
+            // Read clearly and the same way every time: nothing to check.
+            if sure { backChecked = true }
         }
     }
 

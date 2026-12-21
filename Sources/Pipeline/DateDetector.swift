@@ -28,6 +28,8 @@ public enum DateDetector {
         public var time: PhotoTime?
         /// Such an imprint's day of the month, before the back's month and year are added (`date` is unknown).
         public var dayOfMonth: Int?
+        /// The text reader's best confidence for this date (back only; Vision gives 0.3, 0.5 or 1).
+        public var confidence: Float = 1
 
         public init(date: PhotoDate, source: Source, text: String, certain: Bool, region: CGRect? = nil, turns: Int = 0) {
             self.date = date
@@ -80,8 +82,9 @@ public enum DateDetector {
     }
 
     /// The back's month and year with the front's day and time: "18 17:31" and ".5'92" make 18 May 1992, 17:31.
-    /// As sure as the back's reading (the front's is only used when every digit read cleanly). The lab printed
-    /// the month it developed the film, rarely a month after the photo was taken: not worth a check each time.
+    /// Sure when both readings are: every digit of the front read cleanly, the back's date read with full
+    /// confidence. The lab printed the month it developed the film, rarely a month after the photo was taken:
+    /// not worth a check each time.
     static func withDay(_ day: Int, _ front: Found, back: Found?) -> Found? {
         guard let back, plausibleYears.contains(yearOf(back.date)) else { return nil }
         let (y, m): (Int, Int)
@@ -90,8 +93,9 @@ public enum DateDetector {
         default: return nil
         }
         guard valid(y, m, day) else { return nil }
-        var f = Found(date: .day(year: y, month: m, day: day), source: .front, text: front.text, certain: back.certain,
-                      region: front.region, turns: front.turns)
+        // A faint stamp read without full confidence ("4" or "5"?) is worth a look.
+        var f = Found(date: .day(year: y, month: m, day: day), source: .front, text: front.text,
+                      certain: front.certain && back.certain && back.confidence >= 1, region: front.region, turns: front.turns)
         f.time = front.time
         return f
     }
@@ -133,8 +137,6 @@ public enum DateDetector {
     static func scoredFront(_ readings: [SevenSegment.Reading], upright: Bool) -> (found: Found, score: Int)? {
         // The right way up gives a valid date, ideally with the apostrophe before the year, in the imprint years.
         var best: (found: Found, score: Int)?
-        // A day and a time ("18 17:31"): only when no date is found, and only from a clean reading.
-        var dayAndTime: (found: Found, score: Int)?
         // Every way up: the camera may have been held upside down, so even an upright picture's imprint can be.
         // A low mark after a group is an apostrophe seen upside down: the other way up is the right one.
         let flipped = readings.filter(\.upsideDownApostrophe)
@@ -148,16 +150,27 @@ public enum DateDetector {
             let regroup = reading.text.contains(" ") && reading.exact >= reading.digits - 1
             let texts = ([reading.text] + reading.variants).flatMap { regroup ? [$0] + regrouped($0) : [$0] }
             for (k, text) in texts.enumerated() {
-                if k == 0, reading.exact == reading.digits, let (day, time) = dayTime(text),
-                   reading.exact > dayAndTime?.score ?? -1 {
-                    var f = Found(date: .unknown, source: .front, text: text, certain: false,
-                                  region: reading.region, turns: reading.turns)
-                    f.time = time
-                    f.dayOfMonth = day
-                    dayAndTime = (f, reading.exact)
+                // A day and a time ("19 10:57", the colon lost or read as an apostrophe) competes with a date
+                // read from the same digits: scored like a day in the imprint years, so "19 10 57" isn't taken
+                // as 19 October 1957, nor "13 10 '17" as 2017. A date from those years wins a tie ("12 10 05").
+                // Only from nearly clean readings, and the time only from an as-read one.
+                if reading.exact >= reading.digits - 1, let (day, time) = dayTime(text) {
+                    let clean = k == 0 && reading.exact == reading.digits
+                    let score = (6 + (clean ? 1 : 0)) * 10 + reading.exact + 8 - (k > 0 ? 3 : 0)
+                        - (upright && reading.turns == 2 && !opposite ? 4 : 0)
+                    if score > best?.score ?? -1 {
+                        // `certain` here: every digit read cleanly (the date itself is still unknown).
+                        var f = Found(date: .unknown, source: .front, text: text, certain: clean,
+                                      region: reading.region, turns: reading.turns)
+                        f.time = time
+                        f.dayOfMonth = day
+                        best = (f, score)
+                    }
                 }
                 guard let found = parse([text], source: .front) else { continue }
                 let plausible = imprintYears.contains(yearOf(found.date))
+                // Digits that make a day and a time don't make a date from a year no imprint was printed in.
+                if !plausible && dayTime(text) != nil { continue }
                 if k > 0 && (best.map { imprintYears.contains(yearOf($0.found.date)) } ?? false) { break }
                 let score = rank(found) * 10 + (text.contains("'") || opposite ? 5 : 0) + reading.exact
                     + (plausible ? 8 : 0) - (k > 0 ? 3 : 0)
@@ -171,7 +184,7 @@ public enum DateDetector {
                 }
             }
         }
-        return best ?? dayAndTime
+        return best
     }
 
     /// Where `found` was read, with some room around it, turned so it reads the right way up.
@@ -378,18 +391,22 @@ public enum DateDetector {
         let counts = Dictionary(grouping: all, by: { $0.found.date }).mapValues(\.count)
         // Read one way up a date can look recent ("10.86" upside down as "98.01" or "01.2020"): an old one wins.
         func old(_ f: Found) -> Int { plausibleYears.contains(yearOf(f.date)) ? 1 : 0 }
-        return all.max { a, b in
+        guard var best = all.max(by: { a, b in
             (old(a.found), rank(a.found), counts[a.found.date] ?? 0, a.confidence)
                 < (old(b.found), rank(b.found), counts[b.found.date] ?? 0, b.confidence)
-        }?.found
+        })?.found else { return nil }
+        best.confidence = all.filter { $0.found.date == best.date }.map(\.confidence).max() ?? 0
+        return best
     }
 
     /// Lines of text and where they are (fractions of the image, top-left origin).
     /// The last value: clockwise quarter turns that make the line read the right way up.
-    public static func recogniseLines(_ img: RGBImage, maxSide: Int) -> [(String, CGRect, Float, Int)] {
+    /// - languages: read only in these (with the language model on), e.g. ["en-US"] for a note in English.
+    public static func recogniseLines(_ img: RGBImage, maxSide: Int, languages: [String]? = nil) -> [(String, CGRect, Float, Int)] {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
+        req.usesLanguageCorrection = languages != nil
+        if let languages { req.recognitionLanguages = languages }
         // Backprints are small (2–3 mm on a 10 cm print); the default skips text under 1/32 of the height.
         req.minimumTextHeight = 0.008
         try? VNImageRequestHandler(cgImage: img.downscaled(maxSide: maxSide)).perform([req])
@@ -456,8 +473,10 @@ public enum DateDetector {
         for raw in lines {
             let line = normalise(raw)
             found += threePart(line, raw: raw, source: source, dayFirst: dayFirst)
-            if source == .back { found += twoPart(line, raw: raw) + monthName(raw) + wholeYear(line, raw: raw) }
+            if source == .back { found += twoPart(line, raw: raw) + dayMonthName(raw) + monthName(raw) + wholeYear(line, raw: raw) }
         }
+        // A photo can't be from the future: "May 31, 1989" read as May 2031 is a misreading.
+        found.removeAll { isFuture($0.date) }
         // Most precise first, then a year when such dates were printed.
         func score(_ f: Found) -> Int {
             (plausibleYears.contains(yearOf(f.date)) ? 100 : 0) + rank(f) * 2 + (imprintYears.contains(yearOf(f.date)) ? 1 : 0)
@@ -567,7 +586,8 @@ public enum DateDetector {
 
     /// "Juni 2001", "Dec '97", "Sommer 1999": a month name (or season) and a year.
     static func monthName(_ raw: String) -> [Found] {
-        let pattern = #"(\p{L}{3,})\.?\s*['’]?\s*(\d{4}|\d{2})(?!\d)"#
+        // Not a day followed by the year ("May 31, 1989": 31 isn't the year).
+        let pattern = #"(\p{L}{3,})\.?\s*['’]?\s*(\d{4}|\d{2})(?!\d)(?!\s*[,.]?\s*\d)"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
         var out: [Found] = []
         for m in re.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
@@ -587,6 +607,71 @@ public enum DateDetector {
             out.append(Found(date: date, source: .back, text: raw, certain: true))
         }
         return out
+    }
+
+    /// A full written date with the month's name: "May 31, 1989", "May 31st 1989", "31. Mai 1989", "31 May '89".
+    static func dayMonthName(_ raw: String) -> [Found] {
+        let patterns = [
+            // The day and the year are kept apart by a comma, a space or an apostrophe ("Juni 2001" is no day).
+            (#"(\p{L}{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\.?(?:\s*,\s*|\s+|\s*['’]\s*)(\d{4}|\d{2})(?!\d)"#, monthFirst: true),
+            (#"(?<!\d)(\d{1,2})\.?\s*(\p{L}{3,})\.?\s*,?\s*['’]?(\d{4}|\d{2})(?!\d)"#, monthFirst: false),
+        ]
+        var out: [Found] = []
+        for (pattern, monthFirst) in patterns {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { continue }
+            for m in re.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
+                func g(_ i: Int) -> String { Range(m.range(at: i), in: raw).map { String(raw[$0]) } ?? "" }
+                let name = monthFirst ? g(1) : g(2), dayText = monthFirst ? g(2) : g(1)
+                guard let d = Int(dayText), let y = Int(g(3)) else { continue }
+                let year = fullYear(y)
+                // Only a real month name (one letter off at most), not any word before a number.
+                guard let month = monthNames.first(where: { $0.0 == name.uppercased().folding(options: .diacriticInsensitive, locale: nil) })?.1
+                        ?? nearestMonth(name),
+                      valid(year, month, d) else { continue }
+                out.append(Found(date: .day(year: year, month: month, day: d), source: .back, text: raw, certain: true))
+            }
+        }
+        return out
+    }
+
+    /// A line with its written dates taken out ("May 31,1989 -Home of the Wenks" → "Home of the Wenks"), for
+    /// the caption when the date goes in its own field.
+    public static func removingDates(_ line: String) -> String {
+        let month = #"\p{L}{3,}\.?"#
+        let patterns = [
+            month + #"\s+\d{1,2}(?:st|nd|rd|th)?\.?(?:\s*,\s*|\s+|\s*['’]\s*)(?:\d{4}|\d{2})(?!\d)"#,  // May 31, 1989
+            #"(?<!\d)\d{1,2}\.?\s*"# + month + #"\s*,?\s*['’]?(?:\d{4}|\d{2})(?!\d)"#,  // 31. Mai 1989
+            #"(?<![\d.])\d{1,2}\s*([./\-])\s*\d{1,2}\s*\1\s*(?:\d{4}|\d{2})(?![\d.])"#,  // 24.11.92
+            month + #"\s*['’]?\s*(?:19|20)\d\d(?!\d)"#,  // Juni 1999
+        ]
+        var out = line
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p) else { continue }
+            for m in re.matches(in: out, range: NSRange(out.startIndex..., in: out)).reversed() {
+                guard let r = Range(m.range, in: out) else { continue }
+                // Only real dates: a month's name, a valid day and month.
+                let found = parse([String(out[r])], source: .back)
+                guard let found, found.date != .unknown else { continue }
+                if case .year = found.date { continue }
+                out.replaceSubrange(r, with: " ")
+            }
+        }
+        // Nothing taken out: the line as it was, its punctuation too.
+        guard out != line else { return line.trimmingCharacters(in: .whitespaces) }
+        let tidy = out.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return tidy.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-–—.").union(.whitespaces))
+    }
+
+    /// Later than today.
+    static func isFuture(_ date: PhotoDate) -> Bool {
+        let now = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let (y, m, d) = (now.year ?? 9999, now.month ?? 12, now.day ?? 31)
+        switch date {
+        case let .day(dy, dm, dd): return (dy, dm, dd) > (y, m, d)
+        case let .month(dy, dm): return (dy, dm) > (y, m)
+        case let .season(dy, _), let .year(dy): return dy > y
+        case .unknown: return false
+        }
     }
 
     /// Month names labs print (German, English, French, Dutch, Italian, Spanish and the Mac's own language).

@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import NaturalLanguage
 import Vision
 
 /// Reads handwriting on the back of a photo (German, English, French).
@@ -11,14 +12,14 @@ public enum BackReader {
     public enum Result: Sendable, Equatable {
         /// No ink on the back (photo-paper logos don't count).
         case blank
-        /// Best reading, plus other readings worth showing.
-        case suggestion(String, alternatives: [String])
+        /// Best reading, plus other readings worth showing. `sure`: read clearly, the same way every time.
+        case suggestion(String, alternatives: [String], sure: Bool = false)
         /// There is ink, but nothing could be read twice the same way.
         case unreadable
     }
 
     /// Paper-brand marks printed on the backs; never part of the description.
-    static let paperBrands = ["AGFA", "KODAK", "FUJI", "FUJICOLOR", "KONICA", "ILFORD", "PRESTIGE", "PAPER", "CRYSTAL", "ARCHIVE"]
+    static let paperBrands = ["AGFA", "KODAK", "FUJI", "FUJICOLOR", "KONICA", "ILFORD", "PRESTIGE", "PAPER", "CRYSTAL", "ARCHIVE", "POLAROID"]
 
     /// Share of sampled pixels dark enough to be ink. Paper logos are printed pale and stay below this.
     public static func inkShare(_ image: RGBImage) -> Double {
@@ -103,6 +104,12 @@ public enum BackReader {
         let inner = withoutStickers(back.trimmed(by: border))
         if inkShare(inner) < 0.0005 { return .blank }
 
+        // Most notes are written along an edge: read the back a quarter turn at a time, at full detail, and keep
+        // the clearest reading whole, line by line. A long note ("May 31, 1989 – Home of the Wenks in …") reads
+        // far better this way than word by word.
+        // Untrimmed: a note can start right at the edge ("May 31, 1989" lost its digits with the border cut off).
+        if let whole = wholeReading(withoutStickers(back)) { return whole }
+
         // Keep only ink: grey, then push everything lighter than ink to white.
         let smallCG = inner.downscaled(maxSide: maxSide)
         let inkOnly = CIImage(cgImage: smallCG)
@@ -152,6 +159,113 @@ public enum BackReader {
         return result
     }
 
+    /// The back read a quarter turn at a time: the turn whose lines read most clearly, joined in order, when it
+    /// reads clearly enough (otherwise nil: diagonal writing, read at more angles below).
+    static func wholeReading(_ back: RGBImage) -> Result? {
+        let ink = DateDetector.backInk(back)
+        guard let first = wholeReading(ink, languages: nil) else { return nil }
+        // Read again in the note's own language, with the language model on: English gets no "é", German its "ß",
+        // and misread words lean towards real ones ("Germaky" → "Germany").
+        guard case let .suggestion(text, _, _) = first, let language = language(of: text),
+              let again = wholeReading(ink, languages: [language]),
+              case let .suggestion(retext, _, _) = again,
+              // Only when it's the same note (not a different reading of it).
+              editDistance(text, retext) * 4 <= text.count,
+              case let .suggestion(_, alternatives, sure) = again else { return withSigns(first) }
+        return withSigns(.suggestion(rejoined(retext, as: text), alternatives: alternatives, sure: sure))
+    }
+
+    /// A handwritten "+" between two words is read as a "t" on its own ("mother t grandmother").
+    static func plusSigns(_ text: String) -> String {
+        var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count >= 3 else { return text }
+        for i in 1..<(words.count - 1) where words[i] == "t" && words[i - 1].last?.isLetter == true
+            && words[i + 1].first?.isLetter == true {
+            words[i] = "+"
+        }
+        return words.joined(separator: " ")
+    }
+
+    static func withSigns(_ r: Result) -> Result {
+        guard case let .suggestion(text, alternatives, sure) = r else { return r }
+        return .suggestion(plusSigns(text), alternatives: alternatives.map(plusSigns), sure: sure)
+    }
+
+    /// The language model splits names it doesn't know ("Catherman" → "Cather man"): join a split back when the
+    /// first reading had it as one word and the second part starts lower case. A split at a capital stays
+    /// ("ElisabethMeykranz" → "Elisabeth Meykranz").
+    static func rejoined(_ text: String, as before: String) -> String {
+        let known = Set(before.split(whereSeparator: \.isWhitespace).map { cleanWord($0).lowercased() })
+        var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        var i = 0
+        while i + 1 < words.count {
+            let next = words[i + 1]
+            if next.first?.isLowercase == true, known.contains(cleanWord(words[i] + next).lowercased()),
+               !known.contains(cleanWord(next).lowercased()) {
+                words[i] += next
+                words.remove(at: i + 1)
+            } else {
+                i += 1
+            }
+        }
+        return words.joined(separator: " ")
+    }
+
+    /// The language of some text, as a Vision language code ("en-US", "de-DE", "fr-FR"), when it's clear.
+    static func language(of text: String) -> String? {
+        let r = NLLanguageRecognizer()
+        r.languageConstraints = [.english, .german, .french]
+        r.processString(text)
+        guard let (lang, p) = r.languageHypotheses(withMaximum: 1).first, p > 0.8 else { return nil }
+        return ["en": "en-US", "de": "de-DE", "fr": "fr-FR"][lang.rawValue]
+    }
+
+    static func wholeReading(_ ink: RGBImage, languages: [String]?) -> Result? {
+        var readings: [(text: String, score: Double, letters: Int, lines: [String])] = []
+        for turns in 0..<4 {
+            let lines = DateDetector.recogniseLines(ink.rotated(clockwiseQuarterTurns: turns), maxSide: 2400, languages: languages)
+            if ProcessInfo.processInfo.environment["BACKLINES"] != nil {
+                for l in lines { print(String(format: "turn %d %.2f ", turns, l.2), l.0) }
+            }
+            let confidence = Dictionary(lines.map { ($0.0, $0.2) }, uniquingKeysWith: max)
+            // Lab and company print go; so do lines with no real word (an index, "1-4").
+            // The date goes in the date field, not the caption: "May 31, 1989 - Home of the Wenks" keeps the words.
+            let kept = handwritten(lines.map { ($0.0, $0.1) })
+                .map { DateDetector.removingDates($0) }
+                .filter { line in line.split(whereSeparator: \.isWhitespace).contains { isUsableWord(cleanWord($0)) } }
+            guard !kept.isEmpty else { continue }
+            let letters = kept.reduce(0) { $0 + $1.filter(\.isLetter).count }
+            // Confidence by the line as read (dates taken out afterwards don't change it).
+            let rawKept = handwritten(lines.map { ($0.0, $0.1) })
+            let mean = rawKept.isEmpty ? 0 : rawKept.reduce(0.0) { $0 + Double(confidence[$1] ?? 0) } / Double(rawKept.count)
+            let score = mean * Double(letters)
+            readings.append((kept.joined(separator: " "), score, letters, kept))
+        }
+        // Clear enough: most of its letters read with good confidence, and more than a word or two.
+        let clear = readings.filter { $0.letters >= 12 && $0.score >= Double($0.letters) * 0.6 }
+        // Of those, the one closest to all the others: each turn gets different letters wrong ("Itome", "Erikz").
+        func medoid(_ texts: [String]) -> String? {
+            texts.min { a, b in
+                let da = texts.reduce(0) { $0 + editDistance(a, $1) }, db = texts.reduce(0) { $0 + editDistance(b, $1) }
+                return da != db ? da < db : a < b
+            }
+        }
+        guard let whole = medoid(clear.map(\.text)), let best = clear.first(where: { $0.text == whole }) else { return nil }
+        // Readings with the same lines: each line the version closest to the others ("1961" in one, "1989" in three).
+        let same = clear.filter { $0.lines.count == best.lines.count }
+        let text = same.count >= 3
+            ? best.lines.indices.compactMap { i in medoid(same.map { $0.lines[i] }) }.joined(separator: " ")
+            : best.text
+        let others = clear.map(\.text).filter { $0.lowercased() != text.lowercased() }
+        // Sure: every turn read it clearly (full confidence), and the readings differ by a letter in thirty at most.
+        let sure = clear.count >= 3 && clear.allSatisfy { $0.score >= Double($0.letters) * 0.95 }
+            && clear.allSatisfy { editDistance($0.text, text) * 30 <= max(30, text.count) }
+            // and no stray letter on its own ("mother t grandmother": a mark read as a letter, the same each time).
+            && !text.split(whereSeparator: \.isWhitespace).map(cleanWord)
+                .contains { $0.count == 1 && $0.first!.isLetter && !["a", "A", "I", "y", "à", "e", "o", "u"].contains($0) }
+        return .suggestion(text, alternatives: Array(Set(others)).sorted().prefix(2).map { $0 }, sure: sure)
+    }
+
     /// Direction of the writing in degrees (counter-clockwise from horizontal): the main axis of the ink.
     static func writingAngle(_ img: RGBImage) -> Double? {
         var n = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0
@@ -184,7 +298,10 @@ public enum BackReader {
             let overlap = min(a.maxY, b.maxY) - max(a.minY, b.minY)
             return overlap > min(a.height, b.height) * 0.5 && max(a.height, b.height) < min(a.height, b.height) * 1.6
         }
-        var printed = Set(lines.indices.filter { isLabPrint(lines[$0].0) || isCompanyPrint(lines[$0].0) })
+        // A bare code ("A066218", a negative's number printed along the edge) goes on its own: it often runs right
+        // next to the writing, and taking its neighbours too would take the note.
+        let codes = Set(lines.indices.filter { isCode(lines[$0].0) })
+        var printed = Set(lines.indices.filter { !codes.contains($0) && (isLabPrint(lines[$0].0) || isCompanyPrint(lines[$0].0)) })
         // Grow each printed block line by line (a stamp's address runs on below its name).
         var grew = !printed.isEmpty
         while grew {
@@ -192,7 +309,14 @@ public enum BackReader {
             grew = !more.isEmpty
             printed.formUnion(more)
         }
-        return lines.indices.filter { !printed.contains($0) }.map { lines[$0].0 }
+        return lines.indices.filter { !printed.contains($0) && !codes.contains($0) }.map { lines[$0].0 }
+    }
+
+    /// Mostly digits, no real word: a code or a number, not writing ("A066218", "0009 013 N N N-2", "1-4").
+    static func isCode(_ line: String) -> Bool {
+        let letters = line.filter(\.isLetter).count, digits = line.filter(\.isNumber).count
+        let hasWord = line.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 3 }
+        return digits > 0 && digits >= letters && !hasWord
     }
 
     /// Words only print has: labs' and studios' stamps, paper and logo slogans.

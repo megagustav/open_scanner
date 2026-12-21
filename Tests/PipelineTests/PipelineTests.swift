@@ -75,6 +75,25 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(SidePicker.pictureIndex(front, back) == 0)
     }
 
+    /// Old prints: a pink back is "colourful", a sepia picture isn't. The picture is the side that isn't paper.
+    @Test func picksASepiaPictureOverATintedBack() {
+        let w = 300, h = 200
+        var pink = [UInt8](), sepia = [UInt8]()
+        var seed: UInt32 = 7
+        for y in 0..<h {
+            for x in 0..<w {
+                pink += [236, 204, 196, 255]
+                // Light and dark sepia shapes, like a faded portrait.
+                seed = seed &* 1_103_515_245 &+ 12_345
+                let l = 60 + (x / 20 + y / 25) % 5 * 35 + Int(seed >> 28)
+                sepia += [UInt8(min(255, l + 30)), UInt8(min(255, l + 12)), UInt8(l), 255]
+            }
+        }
+        let back = RGBImage(width: w, height: h, pixels: pink), picture = RGBImage(width: w, height: h, pixels: sepia)
+        #expect(SidePicker.pictureIndex(back, picture) == 1)
+        #expect(SidePicker.pictureIndex(picture, back) == 0)
+    }
+
     @Test func turnsASidewaysPhotoClockwise() throws {
         #expect(Orientation.quarterTurns(for: try fixture("faces_sideways")) == 1)
     }
@@ -127,7 +146,7 @@ func fixture(_ name: String) throws -> RGBImage {
 
     // The writing says "Ste Maxime", diagonally in thick marker; readings vary slightly.
     @Test func readsHandwriting() throws {
-        guard case let .suggestion(text, alternatives) = BackReader.read(try fixture("back_handwriting")) else {
+        guard case let .suggestion(text, alternatives, _) = BackReader.read(try fixture("back_handwriting")) else {
             Issue.record("no suggestion")
             return
         }
@@ -374,7 +393,7 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(dt.day == 18 && dt.time == PhotoTime(hour: 17, minute: 31))
         #expect(DateDetector.dayTime("18 1731")?.time == PhotoTime(hour: 17, minute: 31))
         #expect(DateDetector.dayTime("18 25 31") == nil)
-        var front = DateDetector.Found(date: .unknown, source: .front, text: "18 17 31", certain: false)
+        var front = DateDetector.Found(date: .unknown, source: .front, text: "18 17 31", certain: true)
         front.dayOfMonth = 18
         front.time = PhotoTime(hour: 17, minute: 31)
         let back = try #require(parse(".5'92.", .back))
@@ -387,6 +406,29 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(guessed.first?.date == .day(year: 1986, month: 5, day: 18))
         #expect(guessed.first?.certain == false)
         #expect(DateDetector.ordered(front: front, back: nil) == [front])
+        // A written date with the month's name, not May 2031; and nothing from the future.
+        #expect(parse("May 31,1989 -Home of the wenks", .back)?.date == .day(year: 1989, month: 5, day: 31))
+        #expect(parse("31. Mai 1989", .back)?.date == .day(year: 1989, month: 5, day: 31))
+        #expect(parse("Dec 12th '86", .back)?.date == .day(year: 1986, month: 12, day: 12))
+        #expect(parse("Mai 2031", .back) == nil)
+        #expect(parse("Juni 1999", .back)?.date == .month(year: 1999, month: 6))
+        // The date goes in its field, not the caption; lines without one keep their punctuation.
+        #expect(DateDetector.removingDates("May 31,1989 -Home of the Wenks") == "Home of the Wenks")
+        #expect(DateDetector.removingDates("Oma 24.11.92") == "Oma")
+        #expect(DateDetector.removingDates("in Hessen, West Germany.") == "in Hessen, West Germany.")
+        #expect(DateDetector.removingDates("Kirmes 1987") == "Kirmes 1987")  // a year alone stays
+        // Names the language model split are joined again; a split at a capital stays.
+        #expect(BackReader.rejoined("Shirley Cather man", as: "Shirley Catherman") == "Shirley Catherman")
+        #expect(BackReader.rejoined("Elisabeth Meykranz", as: "ElisabethMeykranz") == "Elisabeth Meykranz")
+        // A "+" by hand is read as a lone "t".
+        #expect(BackReader.plusSigns("their mother t grandmother") == "their mother + grandmother")
+        // Fixes the user made are learned, and applied to later backs with their punctuation.
+        let fixes = CaptionCorrections.learn(read: "Elisabeth Meykranz Wenk, Wie Benhasel, Hessen", kept: "Elisabeth Meykranz Wenk, Weißenhasel, Hessen")
+        #expect(fixes == ["Wie Benhasel": "Weißenhasel"])
+        #expect(CaptionCorrections.apply("in Wie Benhasel, West Germany", fixes) == "in Weißenhasel, West Germany")
+        #expect(CaptionCorrections.learn(read: "mother t grandmother", kept: "mother + grandmother") == ["t": "+"])
+        // A rewrite isn't a correction.
+        #expect(CaptionCorrections.learn(read: "Home of the Wenks", kept: "Our first house in Hessen").isEmpty)
         // A phone number's pairs aren't a date; a date with a stamp's number after it still is.
         #expect(parse("04.94.96.38.27", .back) == nil)
         #expect(parse("Tel. 04 94 96 38 27", .back) == nil)

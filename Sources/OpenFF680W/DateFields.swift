@@ -143,7 +143,7 @@ struct CaptionField: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             TextField("Caption", text: $caption, prompt: Text(prompt), axis: .vertical)
-                .lineLimit(2...4).labelsHidden()
+                .lineLimit(2...10).labelsHidden()
             if !caption.isEmpty { ClearButton("Clear the caption") { caption = "" } }
         }
     }

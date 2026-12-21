@@ -62,7 +62,8 @@ if args.first == "--stickers" {
 
 if args.first == "--backtext", args.count == 2 {
     let img = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[1])))
-    print(BackReader.read(img))
+    let side = Int(ProcessInfo.processInfo.environment["BACKSIDE"] ?? "") ?? 1200
+    print(BackReader.read(img, maxSide: side))
     exit(0)
 }
 
@@ -89,7 +90,8 @@ if args.first == "--sides", args.count == 3 {
     let b = try RGBImage(data: try Data(contentsOf: URL(fileURLWithPath: args[2])))
     print(URL(fileURLWithPath: args[1]).lastPathComponent,
           String(format: "old %.3f / %.3f   detail %.3f / %.3f", SidePicker.pictureScore(a), SidePicker.pictureScore(b),
-                 SidePicker.detailScore(a), SidePicker.detailScore(b)))
+                 SidePicker.detailScore(a), SidePicker.detailScore(b)),
+          String(format: "  off-paper %.3f / %.3f", SidePicker.offPaperScore(a), SidePicker.offPaperScore(b)))
     exit(0)
 }
 
@@ -159,7 +161,7 @@ do {
     switch prepared.backResult {
     case .blank?: print("back:     blank")
     case .unreadable?: print("back:     ink, but unreadable")
-    case let .suggestion(text, alts)?: print("back:     \"\(text)\"" + (alts.isEmpty ? "" : "  (also: \(alts.joined(separator: ", ")))"))
+    case let .suggestion(text, alts, _)?: print("back:     \"\(text)\"" + (alts.isEmpty ? "" : "  (also: \(alts.joined(separator: ", ")))"))
     case nil: print("back:     not read")
     }
     let flags = prepared.flags.map(\.rawValue) + (date == .unknown ? ["no date"] : [])
@@ -167,7 +169,7 @@ do {
 
     // Use the suggestion as-is here; the app lets you review it first.
     var fullCaption = caption
-    if case let .suggestion(text, _)? = prepared.backResult {
+    if case let .suggestion(text, _, _)? = prepared.backResult {
         fullCaption = [caption, text].filter { !$0.isEmpty }.joined(separator: " — ")
     }
     let metadata = PhotoMetadata(date: date, caption: fullCaption, keywords: ["scanned"])
