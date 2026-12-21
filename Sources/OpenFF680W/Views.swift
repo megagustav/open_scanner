@@ -402,13 +402,13 @@ struct PhotoCell: View {
         VStack(spacing: 6) {
             ZStack {
                 // Until the picture is ready: a grey square the size of a print's short side, so the grid doesn't
-                // jump. It stays underneath while the picture fades in over it, then fades out with it.
-                if !isFailed {
-                    let faded = item.thumbnail != nil && (revealed || item.thumbnailShown)
+                // jump. Gone the moment the picture comes (it then fades in on its own): fading both at once let
+                // the square show through the half-faded picture.
+                if !isFailed && item.thumbnail == nil {
                     RoundedRectangle(cornerRadius: 3).fill(.quaternary)
                         .frame(width: size * 0.85 * 2 / 3, height: size * 0.85 * 2 / 3)
-                        .overlay { if item.thumbnail == nil { ProgressView().controlSize(.small) } }
-                        .opacity(faded ? 0 : 1)
+                        .overlay { ProgressView().controlSize(.small) }
+                        .transition(.identity)
                 }
                 if let thumb = item.thumbnail {
                     Image(nsImage: thumb).resizable().scaledToFit()
@@ -469,11 +469,17 @@ struct IncomingCell: View {
     var size: Double
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 3).fill(.quaternary)
-            .frame(width: size * 0.85 * 2 / 3, height: size * 0.85 * 2 / 3)
-            .overlay { ProgressView().controlSize(.small) }
-            .frame(height: size * 0.85)
-            .transition(.opacity)
+        // Laid out like a photo's cell (picture area, then the caption line), so the square sits where the
+        // pictures sit, centred in the picture area, not lower down in the row.
+        VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 3).fill(.quaternary)
+                .frame(width: size * 0.85 * 2 / 3, height: size * 0.85 * 2 / 3)
+                .overlay { ProgressView().controlSize(.small) }
+                .frame(maxWidth: .infinity)
+                .frame(height: size * 0.85)
+            Color.clear.frame(height: 26)
+        }
+        .transition(.opacity)
     }
 }
 

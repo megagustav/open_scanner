@@ -158,12 +158,18 @@ public enum SevenSegment {
                 }
                 for (i, d) in row.enumerated() {
                     if i > 0, breakBefore(i) { text += " " }
-                    // An apostrophe: a small mark high up, just before this digit.
+                    // An apostrophe: a small mark high up, just before this digit (the year's: a date). A colon:
+                    // that mark with a second one below it (a time). Distinctly different, so kept apart.
                     let before = i > 0 ? row[i - 1].x1 : d.x0 - d.height
-                    if marks.contains(where: { m in
+                    let high = marks.contains(where: { m in
                         m.height * 2 < d.height && m.x0 >= before && m.x1 <= d.x0 + d.width / 4 && Double(m.y1) < Double(d.y0) + Double(d.height) * 0.45
                             && m.y0 >= d.y0 - d.height / 4
-                    }) || tickBefore[i] { text += "'" }
+                    })
+                    let low = marks.contains(where: { m in
+                        m.height * 2 < d.height && m.x0 >= before && m.x1 <= d.x0 + d.width / 4
+                            && Double(m.y0) > Double(d.y0) + Double(d.height) * 0.5 && m.y1 <= d.y1 + d.height / 8
+                    })
+                    if high && low && !tickBefore[i] { text += ":" } else if high || tickBefore[i] { text += "'" }
                     guard let (digit, distance) = decode(g, w, d, slant: slant, cell: cell) else { text += "?"; continue }
                     let at = text.endIndex
                     text += String(digit)

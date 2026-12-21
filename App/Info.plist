@@ -13,6 +13,8 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPhotoLibraryAddUsageDescription</key><string>OpenFF680W adds your scanned photos to Photos. It can only add: it can't see, change or delete anything in your library.</string>
+	<!-- The app only adds photos: never show the "choose photos" picker for limited access. -->
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>
 	<key>NSHumanReadableCopyright</key><string>GPL-3.0-or-later. Includes Epson Scan 2 code (LGPL-2.1+) and libusb (LGPL-2.1+).</string>
 </dict>
 </plist>

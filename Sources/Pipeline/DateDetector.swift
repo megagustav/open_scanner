@@ -17,7 +17,7 @@ public enum DateDetector {
         public var date: PhotoDate
         public let source: Source
         /// The text it was read from.
-        public let text: String
+        public var text: String
         /// False when the order of day/month/year had to be guessed (e.g. "03.04").
         public let certain: Bool
         /// Where it was read, as a fraction of the picture (front) or the back (top-left origin).
@@ -101,7 +101,8 @@ public enum DateDetector {
     }
 
     /// A camera imprint of the day of the month and the time: "18 17:31", the colon often lost or read as an
-    /// apostrophe ("18 17 31", "18 17'31", "18 1731").
+    /// apostrophe when its lower dot is faint ("18 17 31", "18 17'31", "18 1731"). An apostrophe read clearly before
+    /// a year is a date, though: see `scoredFront`.
     static func dayTime(_ text: String) -> (day: Int, time: PhotoTime)? {
         let pattern = #"^\s*(\d{1,2})\s+([01]?\d|2[0-3])\s*['.:]?\s*([0-5]\d)\s*$"#
         guard let re = try? NSRegularExpression(pattern: pattern),
@@ -127,7 +128,7 @@ public enum DateDetector {
         // can drop out: look for what's clearly redder than its surroundings too, and keep the better reading.
         let contrast = imprintContrast(picture)
         let byContrast = scoredFront(SevenSegment.read(mask: contrast, width: picture.width, height: picture.height), upright: upright)
-        return [byColour, byContrast].compactMap { $0 }.max { $0.score < $1.score }?.found
+        return [byColour, byContrast].compactMap({ $0 }).max(by: { $0.score < $1.score })?.found
     }
 
     static func front(_ readings: [SevenSegment.Reading], upright: Bool) -> Found? {
@@ -154,7 +155,11 @@ public enum DateDetector {
                 // read from the same digits: scored like a day in the imprint years, so "19 10 57" isn't taken
                 // as 19 October 1957, nor "13 10 '17" as 2017. A date from those years wins a tie ("12 10 05").
                 // Only from nearly clean readings, and the time only from an as-read one.
-                if reading.exact >= reading.digits - 1, let (day, time) = dayTime(text) {
+                // An apostrophe marks a year: a day and a time only when the digits make no date from the imprint
+                // years, and only as read (a variant with one would make "9 5 '91" 9th, 05:31).
+                let apostropheDate = text.contains("'")
+                    && (k > 0 || parse([text], source: .front).map { imprintYears.contains(yearOf($0.date)) } ?? false)
+                if reading.exact >= reading.digits - 1, !apostropheDate, let (day, time) = dayTime(text) {
                     let clean = k == 0 && reading.exact == reading.digits
                     let score = (6 + (clean ? 1 : 0)) * 10 + reading.exact + 8 - (k > 0 ? 3 : 0)
                         - (upright && reading.turns == 2 && !opposite ? 4 : 0)
@@ -193,7 +198,36 @@ public enum DateDetector {
         let w = Double(img.width), h = Double(img.height)
         let rect = CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h)
         let pad = min(rect.width, rect.height) * 0.6 + 12
-        return img.cropped(to: rect.insetBy(dx: -pad, dy: -pad)).rotated(clockwiseQuarterTurns: found.turns)
+        let crop = img.cropped(to: rect.insetBy(dx: -pad, dy: -pad)).rotated(clockwiseQuarterTurns: found.turns)
+        // A back's print can be faint; a camera's imprint glows already.
+        return found.source == .back ? clearer(crop) : crop
+    }
+
+    /// Faint print made easy to check: the crop's darkest ink stretched to near black, its paper to white
+    /// (a pale blue stamp on white paper spans only ~180–250).
+    public static func clearer(_ img: RGBImage) -> RGBImage {
+        var low = [Int](repeating: 0, count: 256), high = [Int](repeating: 0, count: 256)
+        let n = img.width * img.height
+        img.pixels.withUnsafeBufferPointer { px in
+            for p in 0..<n {
+                let i = p * 4
+                low[Int(min(px[i], px[i + 1], px[i + 2]))] += 1
+                high[Int(max(px[i], px[i + 1], px[i + 2]))] += 1
+            }
+        }
+        func percentile(_ hist: [Int], _ q: Double) -> Int {
+            var seen = 0
+            for v in 0..<256 { seen += hist[v]; if Double(seen) >= q * Double(n) { return v } }
+            return 255
+        }
+        let lo = percentile(low, 0.01), hi = percentile(high, 0.6)
+        guard hi - lo >= 20, hi - lo < 200 else { return img }
+        var out = img.pixels
+        for p in 0..<n {
+            let i = p * 4
+            for c in 0..<3 { out[i + c] = UInt8(max(0, min(255, (Int(img.pixels[i + c]) - lo) * 255 / (hi - lo)))) }
+        }
+        return RGBImage(width: img.width, height: img.height, pixels: out)
     }
 
     /// Dot-matrix print joined up and down only: its dots overlap sideways but sit ~1 mm apart vertically, so
@@ -237,7 +271,7 @@ public enum DateDetector {
         return total > 0 ? Double(tan) / Double(total) : 0
     }
 
-    public static func backInk(_ img: RGBImage, dropTan: Bool = false) -> RGBImage {
+    public static func backInk(_ img: RGBImage, dropTan: Bool = false, join radius: Int = 2) -> RGBImage {
         let w = img.width, h = img.height
         var level = [UInt8](repeating: 255, count: w * h)
         img.pixels.withUnsafeBufferPointer { px in
@@ -251,7 +285,7 @@ public enum DateDetector {
             }
         }
         // Darkest value nearby (joins dots ~1 mm apart at 600 dpi), first across, then down.
-        let radius = 2  // at 600 dpi: closes small gaps without running letters together
+        // radius 2 at 600 dpi: closes small gaps without running letters together
         var across = level
         for y in 0..<h {
             for x in 0..<w {
@@ -361,12 +395,68 @@ public enum DateDetector {
         // and only when that finds nothing, for the spacings in between and beyond.
         // Last, without tan: a paper maker's logo printed over the date ("Kodak Royal"). Some labs' ink is warm
         // grey too, so only when nothing else is read.
-        return read(ink, closing: [13, 25]) ?? read(ink, closing: [9, 17], plain: false)
+        let found = read(ink, closing: [13, 25]) ?? read(ink, closing: [9, 17], plain: false)
             ?? (tanShare(back) > 0.025 ? read(backInk(back, dropTan: true), closing: [13, 25]) : nil)
+            ?? (blueShare(back) > 0.0003 ? blueStamp(back) : nil)
+        return found
+    }
+
+    /// A pale blue lab stamp (":9'85:"), read twice. Joining its dots gives sturdy strokes but can close the
+    /// gap in a 9's hook (read as 8); blurring keeps the gap but can lose a stroke elsewhere ("85" as "05").
+    /// So the year from the joined ink, the month from the blurred one.
+    static func blueStamp(_ back: RGBImage) -> Found? {
+        let joined = read(blueInk(back, soft: false), closing: [13, 25], tiesToYear: true)
+        let soft = read(blueInk(back, soft: true), closing: [])
+        guard let joined else { return soft }
+        guard let soft else { return joined }
+        let year = yearOf(joined.date)
+        if yearOf(soft.date) == year { return soft }
+        switch soft.date {
+        case let .day(_, month, _), let .month(_, month):
+            var found = joined
+            found.date = .month(year: year, month: month)
+            return found
+        default: return joined
+        }
+    }
+
+    /// Share of the back in a lab stamp's pale cyan (":9'85:"), bluer than the paper and its grey logo.
+    public static func blueShare(_ img: RGBImage) -> Double {
+        var blue = 0, total = 0
+        img.pixels.withUnsafeBufferPointer { px in
+            for p in stride(from: 0, to: img.width * img.height, by: 7) {
+                let i = p * 4
+                if Int(px[i + 2]) - Int(px[i]) >= 30 { blue += 1 }
+                total += 1
+            }
+        }
+        return total > 0 ? Double(blue) / Double(total) : 0
+    }
+
+    /// Only the bluish ink, by how much bluer than red it is: a pale stamp is barely darker than the paper,
+    /// fainter than the paper maker's grey logo, but far bluer than either.
+    public static func blueInk(_ img: RGBImage, soft: Bool) -> RGBImage {
+        let (hi, lo) = soft ? (30, 8) : (35, 12)
+        var out = [UInt8](repeating: 255, count: img.width * img.height * 4)
+        img.pixels.withUnsafeBufferPointer { px in
+            for p in 0..<(img.width * img.height) {
+                let i = p * 4
+                let d = Int(px[i + 2]) - Int(px[i])
+                let v = UInt8(d >= hi ? 0 : d <= lo ? 255 : (hi - d) * 255 / (hi - lo))
+                out[i] = v; out[i + 1] = v; out[i + 2] = v
+            }
+        }
+        let plain = RGBImage(width: img.width, height: img.height, pixels: out)
+        guard soft else { return backInk(plain) }
+        let ci = CIImage(cgImage: plain.cgImage())
+        let blurred = ci.clampedToExtent().applyingGaussianBlur(sigma: 4).cropped(to: ci.extent)
+        guard let cg = CIContext().createCGImage(blurred, from: ci.extent), let r = try? RGBImage(cgImage: cg) else { return plain }
+        return r
     }
 
     /// The back's date, read every way up, as printed and with dot-matrix print joined into strokes.
-    static func read(_ ink: RGBImage, closing lengths: [Int], plain: Bool = true, maxSide: Int = 2400) -> Found? {
+    /// - tiesToYear: a month read about as often as another ("9'85", and its twin stamp faded to "8'85"): the year only.
+    static func read(_ ink: RGBImage, closing lengths: [Int], plain: Bool = true, maxSide: Int = 2400, tiesToYear: Bool = false) -> Found? {
         // A date read more than once wins over a one-off misreading.
         var all: [(found: Found, confidence: Float)] = []
         for turns in 0..<4 {
@@ -395,13 +485,45 @@ public enum DateDetector {
             (old(a.found), rank(a.found), counts[a.found.date] ?? 0, a.confidence)
                 < (old(b.found), rank(b.found), counts[b.found.date] ?? 0, b.confidence)
         })?.found else { return nil }
+        // Joining dots only adds ink: it closes a 9's hook into a 0 or 8 (".12'90." read upright as ".12'00."),
+        // never opens a 0 into a 9. The same date with an open digit where the best has a closed one is the print.
+        if let open = all.first(where: { $0.confidence >= 0.5 && rank($0.found) == rank(best) && opened(best.date, $0.found.date) }) {
+            best = open.found
+        }
         best.confidence = all.filter { $0.found.date == best.date }.map(\.confidence).max() ?? 0
         // A handwritten date whose day reads differently each time ("July 11" as 1, 4 and 14): the month only.
         if !best.certain, case let .day(year, month, day) = best.date,
            all.contains(where: { if case let .day(y, m, d) = $0.found.date { return y == year && m == month && d != day }; return false }) {
             best.date = .month(year: year, month: month)
         }
+        if tiesToYear {
+            func month(_ d: PhotoDate) -> (Int, Int)? {
+                switch d { case let .day(y, m, _), let .month(y, m): return (y, m); default: return nil }
+            }
+            if let (year, m) = month(best.date), counts.contains(where: { date, n in
+                month(date).map { $0.0 == year && $0.1 != m } == true && n * 2 >= counts[best.date] ?? 0
+                    && !opened(date, best.date)  // "8'85" is "9'85" closed up, not a rival
+            }) {
+                best.date = .year(year)
+            }
+        }
         return best
+    }
+
+    /// `b` is `a` with closed digits open again: each digit the same, or 0/8 in `a` where `b` has 9, 6 or 3.
+    static func opened(_ a: PhotoDate, _ b: PhotoDate) -> Bool {
+        func digits(_ d: PhotoDate) -> String? {
+            switch d {
+            // The year as printed: two digits ("'90" and "'00", not 1990 and 2000).
+            case let .day(y, m, d): return String(format: "d%02d%02d%02d", y % 100, m, d)
+            case let .month(y, m): return String(format: "m%02d%02d", y % 100, m)
+            case let .year(y): return String(format: "y%02d", y % 100)
+            default: return nil
+            }
+        }
+        guard let x = digits(a), let y = digits(b), x.count == y.count, x != y else { return false }
+        let opens: Set<String> = ["09", "06", "89", "86", "83"]
+        return zip(x, y).allSatisfy { p, q in p == q || opens.contains("\(p)\(q)") }
     }
 
     /// Lines of text and where they are (fractions of the image, top-left origin).
@@ -554,7 +676,8 @@ public enum DateDetector {
     static func threePart(_ line: String, raw: String, source: Source, dayFirst: Bool) -> [Found] {
         // Not part of a longer chain of numbers: "04.94.96.38.27" is a phone number, not 4 April 1996. One
         // more number after it is fine ("08/30/04.23", the time's colon misread).
-        let pattern = #"(?<![\d:\p{L}])(?<!\d[./\-])(?<!\d[./\-]\s)('?)(\d{1,4})\s*([\s./\-])\s*('?)(\d{1,2})\s*([\s./\-])\s*('?)(\d{1,4})(?![\d:])(?!\s?[./\-]\s?\d{1,2}\s?[./\-]\s?\d)"#
+        // The year's apostrophe can stand in for the space before it ("9 5'91").
+        let pattern = #"(?<![\d:\p{L}])(?<!\d[./\-])(?<!\d[./\-]\s)('?)(\d{1,4})\s*([\s./\-]|(?='))\s*('?)(\d{1,2})\s*([\s./\-]|(?='))\s*('?)(\d{1,4})(?![\d:])(?!\s?[./\-]\s?\d{1,2}\s?[./\-]\s?\d)"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
         var out: [Found] = []
         for m in re.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
@@ -568,7 +691,13 @@ public enum DateDetector {
             // Every order the numbers could be in, most likely first; only real dates count. When just one
             // is a real date ("08/30/04": no month 30) it's certain, otherwise the likeliest is a guess.
             var orders: [(y: Int, m: Int, d: Int)] = []
-            if yearFirst && !yearLast {
+            // A camera imprints day-month-year or year-month-day ("9 5 '91" is 9 May); month first only when
+            // nothing else is a date ("5 29 '89", an American setting). Either way the first that fits is sure.
+            if source == .front {
+                if yearFirst && !yearLast { orders = [(a, b, c), (a, c, b)] }
+                else if yearLast && !yearFirst { orders = [(c, b, a), (c, a, b)] }
+                else if !yearFirst && !yearLast { orders = [(c, b, a), (a, b, c), (c, a, b)] }
+            } else if yearFirst && !yearLast {
                 orders = [(a, b, c), (a, c, b)]  // year-month-day (the camera default), or year-day-month
             } else if yearLast && !yearFirst {
                 orders = dayFirst ? [(c, b, a), (c, a, b)] : [(c, a, b), (c, b, a)]
@@ -584,7 +713,12 @@ public enum DateDetector {
                 if !dates.contains(date) { dates.append(date) }
             }
             guard let first = dates.first else { continue }
-            out.append(Found(date: first, source: source, text: raw, certain: dates.count == 1))
+            // Only ones and noughts ("1 1 01"): a paper's edge, scratches and specks read as digits, not a date.
+            if raw.filter(\.isNumber).allSatisfy({ $0 == "0" || $0 == "1" }) { continue }
+            // A front: sure when the camera's usual order fits; a back: when only one order does.
+            let usualFits = orders.first.map { valid(fullYear($0.y), $0.m, $0.d) } ?? false
+            let sure = source == .front && !(!yearFirst && !yearLast) ? usualFits || dates.count == 1 : dates.count == 1
+            out.append(Found(date: first, source: source, text: raw, certain: sure))
         }
         return out
     }

@@ -51,23 +51,26 @@ public enum Proofreader {
         func flush() {
             defer { runA = []; runB = [] }
             guard !runA.isEmpty || !runB.isEmpty else { return }
-            if accepted(runA, runB, pool: pool) { out += runB; return }
+            if accepted(runA, runB, pool: pool) {
+                out += runA.count == runB.count ? zip(runB, runA).map(punctuated) : runB
+                return
+            }
             // Not as a whole: keep the word-for-word fixes at either end ("yeers" → "years" next to a "(?)" kept).
             var head: [String] = [], tail: [String] = []
             while let x = runA.first, let y = runB.first, runA.count > 1 || runB.count > 1, accepted([x], [y], pool: pool),
                   BackReader.editDistance(key(x), key(y)) <= tolerance(key(x)) {
-                head.append(y); runA.removeFirst(); runB.removeFirst()
+                head.append(punctuated(y, like: x)); runA.removeFirst(); runB.removeFirst()
             }
             while let x = runA.last, let y = runB.last, runA.count > 1 || runB.count > 1, accepted([x], [y], pool: pool),
                   BackReader.editDistance(key(x), key(y)) <= tolerance(key(x)) {
-                tail.insert(y, at: 0); runA.removeLast(); runB.removeLast()
+                tail.insert(punctuated(y, like: x), at: 0); runA.removeLast(); runB.removeLast()
             }
             out += head + (accepted(runA, runB, pool: pool) ? runB : runA) + tail
         }
         var i = 0, j = 0
         while i < a.count || j < b.count {
             if i < a.count, j < b.count, a[i] == b[j] {
-                flush(); out.append(new[j]); i += 1; j += 1
+                flush(); out.append(punctuated(new[j], like: old[i])); i += 1; j += 1
             } else if j < b.count, i == a.count || lcs[i][j + 1] >= lcs[i + 1][j] {
                 runB.append(new[j]); j += 1
             } else {
@@ -76,6 +79,19 @@ public enum Proofreader {
         }
         flush()
         return out.joined(separator: " ")
+    }
+
+    /// The proofread word with the reading's punctuation around it: the model fixes letters, it doesn't move
+    /// full stops ("aus. Obestiel") or add commas.
+    static func punctuated(_ word: String, like original: String) -> String {
+        func core(_ w: String) -> (String, String, String) {
+            let chars = Array(w)
+            guard let first = chars.firstIndex(where: { $0.isLetter || $0.isNumber }),
+                  let last = chars.lastIndex(where: { $0.isLetter || $0.isNumber }) else { return (w, "", "") }
+            return (String(chars[..<first]), String(chars[first...last]), String(chars[(last + 1)...]))
+        }
+        let (lead, _, trail) = core(original), (_, letters, _) = core(word)
+        return letters.isEmpty ? original : lead + letters + trail
     }
 
     /// Whether the words `to` may replace the words `from`.

@@ -353,10 +353,18 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("25 5 '90", .front)?.date == .day(year: 1990, month: 5, day: 25))
         #expect(parse("’98 7 3", .front)?.date == .day(year: 1998, month: 7, day: 3))
         #expect(parse("'92 11 24", .front)?.certain == true)
-        // Year last, both small: the Mac's order decides, and it's marked as a guess.
+        // Year last, both small: a camera's day-month-year, whatever the Mac's order; month first only when
+        // nothing else fits (an American setting).
         #expect(parse("3 7 '95", .front, dayFirst: true)?.date == .day(year: 1995, month: 7, day: 3))
-        #expect(parse("3 7 '95", .front, dayFirst: false)?.date == .day(year: 1995, month: 3, day: 7))
-        #expect(parse("3 7 '95", .front)?.certain == false)
+        #expect(parse("3 7 '95", .front, dayFirst: false)?.date == .day(year: 1995, month: 7, day: 3))
+        #expect(parse("3 7 '95", .front)?.certain == true)
+        #expect(parse("9 5'91", .front)?.date == .day(year: 1991, month: 5, day: 9))
+        #expect(parse("5 29 '89", .front)?.date == .day(year: 1989, month: 5, day: 29))
+        // A colon makes a time, not a date.
+        #expect(parse("23 4:19", .front) == nil)
+        // Lines and specks read as digits: no date.
+        #expect(parse("1 1 01", .back) == nil)
+        #expect(parse("1.1.01", .back) == nil)
         // Misread 7-segment digits.
         #expect(parse("'9Z 11 Z4", .front)?.date == .day(year: 1992, month: 11, day: 24))
         #expect(parse("no date here", .front) == nil)
@@ -368,6 +376,62 @@ func fixture(_ name: String) throws -> RGBImage {
                 == "Katie (?) Santori-4 years old at Catherman's home")
         #expect(Proofreader.checked("Dorothy and Jack", against: "Dorothy and Jaj", readings: []) == "Dorothy and Jaj")
         #expect(Proofreader.checked("on top of Conyngham Mountain", against: "on top of Conyngham Mauntron", readings: []) == "on top of Conyngham Mountain")
+        // Letters fixed, punctuation where the writer put it.
+        #expect(Proofreader.checked("von den Rissen aus. Obestiel gut Ende", against: "von den Risses aus Obestiel. gut. Ende", readings: [])
+                == "von den Rissen aus Obestiel. gut. Ende")
+    }
+
+    @Test func foreignLettersInANote() {
+        // Cyrillic look-alikes and accents German doesn't use: misreadings of German handwriting.
+        #expect(CaptionCleanup.latinLetters("Ich bin dann mal länger hần und mạl schön bei Euch") == "Ich bin dann mal länger han und mal schön bei Euch")
+        #expect(CaptionCleanup.latinLetters("Еia") == "Eia")
+    }
+
+    @Test func closedDigitsOpen() {
+        // Joined dots close a 9 into a 0 or 8; the reading with the 9 is the print.
+        #expect(DateDetector.opened(.month(year: 2000, month: 12), .month(year: 1990, month: 12)))
+        #expect(DateDetector.opened(.month(year: 1985, month: 8), .month(year: 1985, month: 9)))
+        #expect(!DateDetector.opened(.month(year: 1990, month: 12), .month(year: 2000, month: 12)))
+        #expect(!DateDetector.opened(.month(year: 1985, month: 7), .month(year: 1985, month: 9)))
+    }
+
+    @Test func faintDateCropMadeClearer() {
+        // Pale blue on white: stretched so the ink is dark.
+        var px = [UInt8](repeating: 250, count: 100 * 100 * 4)
+        for i in 0..<(30 * 100) { px[i * 4] = 180; px[i * 4 + 1] = 215; px[i * 4 + 2] = 235 }
+        let clear = DateDetector.clearer(RGBImage(width: 100, height: 100, pixels: px))
+        #expect(clear.pixels[0] < 20)
+        #expect(clear.pixels[(99 * 100 + 99) * 4] == 255)
+    }
+
+    @Test func photoOnAFullPage() {
+        // The scanner missed a small photo's edges: its whole width, grey backing, white where it stopped reading.
+        let w = 5100, h = 1200
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<800 { for x in 0..<w {
+            let i = (y * w + x) * 4
+            let inPhoto = x >= 1800 && x < 3300 && y < 700
+            px[i] = inPhoto ? 90 : 168; px[i + 1] = inPhoto ? 70 : 176; px[i + 2] = inPhoto ? 60 : 182
+        } }
+        let found = ScanCrop.photo(in: RGBImage(width: w, height: h, pixels: px))
+        #expect(found.map { abs($0.image.width - 1500) <= 16 && abs($0.image.height - 700) <= 16 } == true)
+        #expect(found?.cut == true)  // it starts at the page's top edge: its top was missed
+        // A photo the scanner cropped itself is left alone.
+        #expect(ScanCrop.photo(in: RGBImage(width: 1500, height: 1000, pixels: [UInt8](repeating: 128, count: 1500 * 1000 * 4))) == nil)
+    }
+
+    @Test func postcardMessageSide() {
+        // A printed line down the card, a green stamp top right: the message is the left part.
+        let w = 1200, h = 800
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        func paint(_ x: Int, _ y: Int, _ c: (UInt8, UInt8, UInt8)) { let i = (y * w + x) * 4; px[i] = c.0; px[i + 1] = c.1; px[i + 2] = c.2 }
+        for y in 0..<h { paint(700, y, (180, 190, 225)); paint(701, y, (180, 190, 225)) }
+        for y in 40..<220 { for x in 1000..<1160 { paint(x, y, (90, 170, 60)) } }
+        let card = RGBImage(width: w, height: h, pixels: px)
+        let message = Postcard.messageSide(card)
+        #expect(message.map { $0.width < 700 && $0.width > 650 && $0.height == h } == true)
+        // An ordinary photo back: no line, no stamp.
+        #expect(Postcard.messageSide(RGBImage(width: w, height: h, pixels: [UInt8](repeating: 255, count: w * h * 4))) == nil)
     }
 
     @Test func readsBackprints() throws {

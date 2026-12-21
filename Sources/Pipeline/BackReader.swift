@@ -99,11 +99,15 @@ public enum BackReader {
 
     /// - angleStep: only used when the writing has no clear direction (then the back is read at several rotations).
     /// - maxSide: reading size; 1200 px read thick marker best in tests (3 of 3 scans, against 2 of 3 at 1600).
-    public static func read(_ back: RGBImage, angleStep: Double = 45, maxSide: Int = 1200) -> Result {
+    public static func read(_ whole: RGBImage, angleStep: Double = 45, maxSide: Int = 1200) -> Result {
+        // A postcard: only its message, not the stamp, postmark or address.
+        let back = Postcard.messageSide(whole) ?? whole
         let raw = readRaw(back, angleStep: angleStep, maxSide: maxSide)
         guard case let .suggestion(text, alternatives, sure) = raw else { return raw }
         let tidy = CaptionCleanup.tidy(text)
-        guard tidy.filter(\.isLetter).count >= 2, !CaptionCleanup.isOnlyWatermark(text) else { return .blank }
+        // One word or less ("NE" from a lab's "NEG.NR."): not worth a caption.
+        let words = tidy.split(whereSeparator: \.isWhitespace).filter { $0.filter(\.isLetter).count >= 2 }
+        guard words.count >= 2, !CaptionCleanup.isOnlyWatermark(text) else { return .blank }
         // Only pale marks on the back, and the text all in capitals: a faded stamp, not a pencil note.
         let letters = text.filter(\.isLetter)
         let border = max(back.width, back.height) * 3 / 100
@@ -181,6 +185,10 @@ public enum BackReader {
         guard let first = wholeReading(ink, languages: nil) else { return nil }
         // Read again in the note's own language, with the language model on: English gets no "é", German its "ß",
         // and misread words lean towards real ones ("Germaky" → "Germany").
+        if ProcessInfo.processInfo.environment["BACKLINES"] != nil, case let .suggestion(t, _, _) = first {
+            let r = NLLanguageRecognizer(); r.languageConstraints = [.english, .german, .french]; r.processString(t)
+            print("language", r.languageHypotheses(withMaximum: 2))
+        }
         guard case let .suggestion(text, _, _) = first, let language = language(of: text),
               let again = wholeReading(ink, languages: [language]),
               case let .suggestion(retext, _, _) = again,

@@ -31,7 +31,8 @@ if args.first == "--streaks" {
 // ospipe --backtext FILE: what the back reader makes of the writing on a back (BACKLINES=1: every line).
 // ospipe --parse TEXT...: what the back's date reader makes of a line of text.
 if args.first == "--parse" {
-    for t in args.dropFirst() { print(t, "→", DateDetector.parse([t], source: .back).map { "\($0.date) certain \($0.certain)" } ?? "nil") }
+    let source: DateDetector.Source = ProcessInfo.processInfo.environment["FRONT"] != nil ? .front : .back
+    for t in args.dropFirst() { print(t, "→", DateDetector.parse([t], source: source).map { "\($0.date) certain \($0.certain)" } ?? "nil") }
     exit(0)
 }
 
@@ -156,6 +157,18 @@ if args.first == "--imprint", args.count == 2 {
 }
 
 // ospipe --dates FILE...: dates found printed on each image (front imprint and back), and the time it takes.
+// ospipe --appdates SIDE_A SIDE_B: the dates the app finds, from the prepared picture and back, in its order.
+if args.first == "--appdates", args.count == 3 {
+    let a = try Data(contentsOf: URL(fileURLWithPath: args[1])), b = try Data(contentsOf: URL(fileURLWithPath: args[2]))
+    var options = Pipeline.Options()
+    options.readBack = false
+    let prepared = try Pipeline.prepare(sideA: a, sideB: b, options: options)
+    for f in Pipeline.detectDates(prepared, options: options) {
+        print(f.source, f.date, f.time.map { $0.text } ?? "", f.dayOfMonth.map { "day \($0)" } ?? "", "from “\(f.text)”", f.certain ? "" : "(guess)")
+    }
+    exit(0)
+}
+
 if args.first == "--dates" {
     for path in args.dropFirst() {
         guard let data = FileManager.default.contents(atPath: path), let img = try? RGBImage(data: data) else { continue }
@@ -163,6 +176,12 @@ if args.first == "--dates" {
         let front = DateDetector.front(img), back = DateDetector.back(img)
         func show(_ f: DateDetector.Found?) -> String { f.map { "\($0.date)\($0.time.map { " " + $0.text } ?? "")\($0.dayOfMonth.map { " day \($0)" } ?? "") from “\($0.text)”\($0.certain ? "" : " (guess)")" } ?? "—" }
         print(String(format: "%@  %.2f s  front: %@  back: %@", path, Date().timeIntervalSince(t), show(front), show(back)))
+        // The preview the app shows for the back's date.
+        if let out = ProcessInfo.processInfo.environment["DATECROP"], let back, let crop = DateDetector.crop(of: back, in: img),
+           let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.jpeg" as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, crop.cgImage(), nil)
+            CGImageDestinationFinalize(dest)
+        }
     }
     exit(0)
 }

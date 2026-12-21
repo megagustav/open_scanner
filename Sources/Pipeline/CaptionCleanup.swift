@@ -6,10 +6,38 @@ public enum CaptionCleanup {
     /// capitals in sentence case.
     public static func tidy(_ text: String) -> String {
         var t = text.replacingOccurrences(of: #"[•·▪◦●]"#, with: " ", options: .regularExpression)
+        t = latinLetters(t)
         t = withoutWatermark(t)
         t = sentenceCase(t)
         t = t.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
         return t.trimmingCharacters(in: CharacterSet(charactersIn: " ,;-–").union(.whitespaces))
+    }
+
+    /// Notes are in English, German or French: a Cyrillic look-alike is the Latin letter ("ІЯ" → "IR"), and an
+    /// accent the note's language doesn't use is a misread ("hần ich mạl" → "han ich mal"; no "é" in English).
+    static func latinLetters(_ text: String) -> String {
+        let lookAlike: [Character: String] = [
+            "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T",
+            "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S", "Я": "R", "И": "N", "Л": "L", "П": "N", "Г": "r", "Д": "D",
+            "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "n", "о": "o", "р": "p", "с": "c", "т": "t",
+            "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "я": "r", "и": "u", "л": "l", "п": "n", "г": "r",
+            "д": "d", "ь": "b", "ц": "u", "ш": "w", "щ": "w", "з": "3", "ы": "bl", "ё": "e", "ї": "i"]
+        let language = BackReader.language(of: text)
+        let keep: Set<Character> = switch language {
+        case "en-US": []
+        case "de-DE": Set("äöüÄÖÜß")
+        default: Set("äöüÄÖÜßàâæçéèêëîïôœùûÿÀÂÆÇÉÈÊËÎÏÔŒÙÛŸ")
+        }
+        var out = ""
+        for c in text {
+            if let latin = lookAlike[c] { out += latin; continue }
+            guard c.isLetter, !c.isASCII, !keep.contains(c) else { out.append(c); continue }
+            // The letter without its marks, when that's a plain Latin letter.
+            let bare = String(c).decomposedStringWithCanonicalMapping.unicodeScalars.filter { $0.properties.generalCategory != .nonspacingMark }
+            let plain = String(String.UnicodeScalarView(bare))
+            out += plain.count == 1 && plain.first!.isASCII ? plain : String(c)
+        }
+        return out
     }
 
     /// What paper makers print on the back: its scraps are read as short words in capitals.

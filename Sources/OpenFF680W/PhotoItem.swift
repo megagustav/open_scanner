@@ -154,7 +154,11 @@ final class PhotoItem: Identifiable {
     func applyDetected(_ candidates: [DateCandidate]) {
         readingDate = false
         dateCandidates = candidates
-        guard let found = candidates.first?.found, dateOverride == nil else { return }
+        // A date from after prints like these were made (2024 from ":8'94", a '9 read as '0 or '2) isn't filled in:
+        // it stays a candidate, one click away, and the photo shows "No date" until it's checked.
+        guard let found = candidates.first(where: { c in
+            c.found.date.year.map { DateDetector.plausibleYears.contains($0) } ?? true
+        })?.found, dateOverride == nil else { return }
         use(found)
     }
 
@@ -188,6 +192,7 @@ final class PhotoItem: Identifiable {
     func flags() -> [String] {
         let batchDate = batch.date ?? .unknown
         var f: [String] = []
+        if let p = prepared, p.flags.contains(.feedAgain) { f.append("Part missed: feed again") }
         if let p = prepared, p.flags.contains(.checkRotation) { f.append("Check rotation") }
         if backResult == .unreadable && backText.isEmpty { f.append("Back unreadable") }
         if case .suggestion? = backResult, !backChecked { f.append("Check back text") }

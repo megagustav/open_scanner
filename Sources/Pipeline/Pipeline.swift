@@ -37,6 +37,7 @@ public enum Pipeline {
         case checkRotation = "check rotation"     // auto-rotate found no faces
         case reviewBackText = "review back text"  // a suggestion was read
         case backUnreadable = "back unreadable"   // ink, but nothing readable
+        case feedAgain = "feed again"             // the scanner missed part of the photo
     }
 
     public struct Prepared: Sendable {
@@ -87,8 +88,12 @@ public enum Pipeline {
 
     public static func prepare(sideA: Data, sideB: Data?, options: Options = Options()) throws -> Prepared {
         let start = Date()
-        let a = try RGBImage(data: sideA)
-        let b = try sideB.map { try RGBImage(data: $0) }
+        var a = try RGBImage(data: sideA)
+        var b = try sideB.map { try RGBImage(data: $0) }
+        // The scanner missed the photo's edges and sent its whole page: the photo cut out of it.
+        var missed = false
+        if let found = ScanCrop.photo(in: a) { a = found.image; missed = missed || found.cut }
+        if let side = b, let found = ScanCrop.photo(in: side) { b = found.image; missed = missed || found.cut }
 
         var pictureIndex = 0
         if let b { pictureIndex = options.pictureSide ?? SidePicker.pictureIndex(a, b) }
@@ -96,7 +101,7 @@ public enum Pipeline {
         let back = pictureIndex == 0 ? b : a
         let optimised = options.output == .optimised
 
-        var flags: [Flag] = []
+        var flags: [Flag] = missed ? [.feedAgain] : []
         var turns = 0
         if optimised && options.autoRotate {
             if let t = Orientation.quarterTurns(for: picture) { turns = t } else { flags.append(.checkRotation) }

@@ -266,16 +266,37 @@ final class ScanSession {
     private func checkSeries(_ batch: String) {
         let dated = items.filter { $0.scanBatch == batch && $0.detectedDate != nil && $0.dateOverride == $0.detectedDate?.date
             && !$0.filledFromSeries }
-        let years = dated.compactMap { $0.dateOverride?.year }.sorted()
+        // What the series is: dates read, and dates you picked or typed (they outvote a run of the same misreading).
+        let known = items.filter { $0.scanBatch == batch && !$0.filledFromSeries && $0.dateOverride != nil
+            && ($0.dateChecked || $0.dateOverride == $0.detectedDate?.date) }
+        let years = known.compactMap { $0.dateOverride?.year }.sorted()
         guard years.count >= 4 else { return }
-        let usual = years[years.count / 2]
+        // Sure readings and your own dates set the series; a run of the same guess (".7'91" read ".7'01" again
+        // and again) doesn't outvote them.
+        let sure = known.filter { $0.dateChecked || $0.detectedDate?.certain == true }.compactMap { $0.dateOverride?.year }.sorted()
+        let usual = sure.count >= 2 ? sure[sure.count / 2] : years[years.count / 2]
         // Only a clear series counts: most photos within a year of each other.
-        guard years.filter({ abs($0 - usual) <= 1 }).count * 4 >= years.count * 3 else { return }
+        let basis = sure.count >= 2 ? sure : years
+        guard basis.filter({ abs($0 - usual) <= 1 }).count * 4 >= basis.count * 3 else { return }
+        // The months the series has: a fix keeps its month only when other photos share it.
+        let months = Set(known.compactMap { item -> Int? in
+            switch item.dateOverride {
+            case let .day(y, m, _)?, let .month(y, m)?: return y * 12 + m
+            default: return nil
+            }
+        })
         for item in dated {
             guard let year = item.dateOverride?.year, let found = item.detectedDate else { continue }
             let odd = abs(year - usual) > 2
-            // One digit misread (a faded segment, a smudged 8 read as 0): the look-alike that fits the series.
-            if odd, let fix = DateDetector.lookAlikes(of: found).first(where: { ($0.date.year).map { abs($0 - usual) <= 1 } ?? false }) {
+            // One digit misread (a faded segment, a smudged 8 read as 0): the look-alike that fits the series,
+            // month and all ("11'17" isn't made November of the usual year).
+            if odd, let fix = DateDetector.lookAlikes(of: found).first(where: { f in
+                guard let y = f.date.year, abs(y - usual) <= 1 else { return false }
+                switch f.date {
+                case let .day(y, m, _), let .month(y, m): return months.contains(y * 12 + m)
+                default: return true
+                }
+            }) {
                 item.use(fix)
                 item.seriesNote = "Read as \(String(year)); taken as \(String(fix.date.year ?? usual)) like the other photos in this scan."
                 item.seriesYear = nil
