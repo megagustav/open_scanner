@@ -128,26 +128,28 @@ struct BatchPanel: View {
 
     var body: some View {
         Form {
-            Section("Date and Time") {
+            Section {
                 DateFields(year: $session.year, month: $session.month, day: $session.day, time: $session.time,
                            editing: $editingDate)
                 let note = dateNote(date: session.batchDate, timeText: session.time)
                 if note.isError && !editingDate { NoteText(note.text, isError: true) }
-                Toggle("Autodetect", isOn: $detectDates)
-                NoteText("Reads dates printed on the photo (a camera's orange date, or the lab's print on the back) "
-                         + "and uses them instead. Adds about a second per photo.")
+            } header: {
+                AutoHeader(title: "Date and Time", auto: detectDates && !session.hasTypedDate,
+                           help: "Dates printed on a photo (front or back) are read and used instead")
             }
             Section("Location") {
                 LocationField(location: $session.location)
             }
-            Section("Caption") {
+            Section {
                 CaptionField(caption: $session.caption, prompt: "Caption for every photo")
-                Toggle("Autodetect", isOn: $readBacks)
-                NoteText("Adds what's handwritten on the back to each photo's caption. Read while scanning goes on.")
+            } header: {
+                AutoHeader(title: "Caption", auto: readBacks,
+                           help: "What's written on the back is added to each photo's caption")
             }
             Section("Keywords") {
                 KeywordsField(keywords: $session.keywords, prompt: "Keywords, separated by commas")
-                NoteText("Used for every photo, unless a photo has its own.")
+                NoteText("Photos without a full date are also tagged "
+                         + "date-unknown or date-approx, to find them in Photos later.")
             }
         }
         .formStyle(.grouped)
@@ -176,7 +178,10 @@ struct PhotoGrid: View {
     @State private var quickLookURLs: [URL] = []
     /// The photo the arrow keys move from (the anchor stays put while ⇧ extends the selection).
     @State private var cursor: PhotoItem.ID?
+    @State private var scrollTarget: PhotoItem.ID?
     @State private var gridWidth: Double = 0
+    /// The part of the grid on screen, so the arrow keys only scroll when the next photo is out of view.
+    @State private var visible: CGRect = .zero
 
     var body: some View {
         if session.items.isEmpty {
@@ -187,7 +192,7 @@ struct PhotoGrid: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 14)], spacing: 14) {
                     ForEach(session.items) { item in
-                        PhotoCell(item: item, flags: item.flags(batchDate: session.batchDate ?? .unknown),
+                        PhotoCell(item: item, flags: item.flags(),
                                   selected: session.selection.contains(item.id), size: size)
                             .onTapGesture { select(item) }
                             .contextMenu { menu(for: item) }
@@ -215,7 +220,16 @@ struct PhotoGrid: View {
                 .coordinateSpace(.named("grid"))
             }
             .onGeometryChange(for: Double.self) { $0.size.width } action: { gridWidth = $0 }
-            .onChange(of: cursor) { if let cursor { withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(cursor) } } }
+            .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { visible = $1 }
+            // Only the arrow keys scroll (a click is on a photo already on screen), and only as far as needed.
+            .onChange(of: scrollTarget) {
+                guard let id = scrollTarget else { return }
+                scrollTarget = nil
+                guard let frame = frames[id], !visible.contains(frame) else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    scroller.scrollTo(id, anchor: frame.midY < visible.midY ? .top : .bottom)
+                }
+            }
             .photoDragContainer(session: session)
             .gesture(MagnifyGesture()
                 .onChanged { g in
@@ -261,6 +275,7 @@ struct PhotoGrid: View {
         guard let from, let i = items.firstIndex(where: { $0.id == from }) else {
             // Nothing selected yet: start at the first photo.
             session.selection = [items[0].id]; session.selectionAnchor = items[0].id; cursor = items[0].id
+            scrollTarget = items[0].id
             return
         }
         let n = columns, rowStart = i - i % n
@@ -280,6 +295,7 @@ struct PhotoGrid: View {
         guard target >= 0, target < items.count else { return }
         let to = items[target].id
         cursor = to
+        scrollTarget = to
         if extend, let anchor = session.selectionAnchor, let a = items.firstIndex(where: { $0.id == anchor }) {
             session.selection = Set(items[min(a, target)...max(a, target)].map(\.id))
         } else {

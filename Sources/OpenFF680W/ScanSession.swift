@@ -18,14 +18,15 @@ actor Processor {
 /// Everything in the window: batch details, scanned photos, scanning and importing.
 @MainActor @Observable
 final class ScanSession {
-    // Batch details (apply to every photo unless a photo has its own date).
+    // The Next Scan panel. Each photo takes these as it comes in (see BatchValues); later edits don't change it.
     var year = ""
     var month = ""
     var day = ""
     var time = ""
     var location: PhotoLocation?
     var caption = ""
-    var keywords = ""
+    /// Keywords for every photo. "scanned" is there from the start, so it shows (and can be taken off).
+    var keywords = "scanned"
 
     var items: [PhotoItem] = []
     var selection: Set<PhotoItem.ID> = []
@@ -61,10 +62,12 @@ final class ScanSession {
 
     /// nil when the fields don't make a valid date.
     var batchDate: PhotoDate? { PhotoDate(year: year, month: month, day: day) }
-    /// The batch time, if one was typed and it is valid.
-    var batchTime: PhotoTime? { PhotoTime(time) }
-    /// False when something was typed in the time field that isn't a time.
-    var batchTimeValid: Bool { time.trimmingCharacters(in: .whitespaces).isEmpty || batchTime != nil }
+    /// A real date is typed in the left panel (not left empty, and not invalid).
+    var hasTypedDate: Bool { panelValues.hasDate }
+    /// The panel's values, given to each photo as it comes in.
+    var panelValues: BatchValues {
+        BatchValues(year: year, month: month, day: day, time: time, location: location, caption: caption, keywords: keywords)
+    }
 
     var selectedItems: [PhotoItem] { items.filter { selection.contains($0.id) } }
     /// Photos for Quick Look and where to start: the selection if several are selected, otherwise every photo.
@@ -99,13 +102,13 @@ final class ScanSession {
 
     /// A photo's keywords as shown in its panel: the batch's (unless taken off) and its own.
     func keywordText(for item: PhotoItem) -> String {
-        let batch = Self.keywordList(keywords).filter { !item.removedKeywords.contains($0) }
+        let batch = Self.keywordList(item.batch.keywords).filter { !item.removedKeywords.contains($0) }
         return (batch + item.extraKeywords.filter { !batch.contains($0) }).joined(separator: ", ")
     }
 
     /// Sets a photo's keywords from its panel: batch keywords left out are taken off, others are its own.
     func setKeywords(_ text: String, for item: PhotoItem) {
-        let typed = Self.keywordList(text), batch = Self.keywordList(keywords)
+        let typed = Self.keywordList(text), batch = Self.keywordList(item.batch.keywords)
         item.removedKeywords = batch.filter { !typed.contains($0) }
         item.extraKeywords = typed.filter { !batch.contains($0) }
     }
@@ -202,7 +205,7 @@ final class ScanSession {
             self.error = "Could not save the scan: \(error.localizedDescription)"
             return
         }
-        let item = PhotoItem(id: id, folder: folder, scanBatch: batch, settings: settings)
+        let item = PhotoItem(id: id, folder: folder, scanBatch: batch, settings: settings, batch: panelValues)
         incoming = max(0, incoming - 1)  // its placeholder becomes the photo's own
         items.append(item)
         process(item)
@@ -226,7 +229,8 @@ final class ScanSession {
             do {
                 let p = try await processor.prepare(folder: folder, options: options)
                 item.apply(p)
-                if item.settings.detectDates { readDate(item, p, options: options) }
+                // A date typed in for the scan is used as it is: nothing to read.
+                if item.settings.detectDates && !item.batch.hasDate { readDate(item, p, options: options) }
                 if item.settings.readBacks, let back = p.back { readBack(item, back) }
             } catch {
                 item.state = .failed("Could not process this photo.")
@@ -245,17 +249,23 @@ final class ScanSession {
                     return (f, source.flatMap { DateDetector.crop(of: f, in: $0) }.map { $0.downscaled(maxSide: 600) })
                 }
             }.value
-            item.applyDetected(found.map { f, crop in
+            let candidates = found.map { f, crop in
                 DateCandidate(found: f, crop: crop.map { NSImage(cgImage: $0, size: .zero) })
-            })
+            }
+            // A day and time on its own (no month or year to go with it) waits for a date to be typed in.
+            let dayOnly = { (c: DateCandidate) in c.found.dayOfMonth != nil && c.found.date == .unknown }
+            item.imprintDayTime = candidates.first(where: dayOnly)
+            item.applyDetected(candidates.filter { !dayOnly($0) })
             checkSeries(item.scanBatch)
+            fillGaps(item.scanBatch)
         }
     }
 
     /// A photo whose printed date is years off from the rest of its scan (a camera clock never set, say)
     /// is flagged for checking, with the year most of the others have.
     private func checkSeries(_ batch: String) {
-        let dated = items.filter { $0.scanBatch == batch && $0.detectedDate != nil && $0.dateOverride == $0.detectedDate?.date }
+        let dated = items.filter { $0.scanBatch == batch && $0.detectedDate != nil && $0.dateOverride == $0.detectedDate?.date
+            && !$0.filledFromSeries }
         let years = dated.compactMap { $0.dateOverride?.year }.sorted()
         guard years.count >= 4 else { return }
         let usual = years[years.count / 2]
@@ -273,6 +283,53 @@ final class ScanSession {
             }
             if odd && item.seriesYear == nil { item.dateChecked = false }
             item.seriesYear = odd ? usual : nil
+        }
+    }
+
+    /// The months that photos in this scan with a camera's day-and-time imprint got from their backs, most
+    /// common first: one month means one roll (or one camera's films developed together).
+    func dayTimeMonths(_ batch: String) -> [(year: Int, month: Int, count: Int)] {
+        var counts: [Int: Int] = [:]
+        for item in items where item.scanBatch == batch && !item.filledFromSeries && item.seriesYear == nil {
+            guard let found = item.detectedDate, found.time != nil, found.source == .front,
+                  case let .day(y, m, _)? = item.dateOverride, DateDetector.plausibleYears.contains(y) else { continue }
+            counts[y * 12 + m - 1, default: 0] += 1
+        }
+        return counts.sorted { $0.value > $1.value }.map { (year: $0.key / 12, month: $0.key % 12 + 1, count: $0.value) }
+    }
+
+    /// A photo with a day-and-time imprint whose back couldn't be read gets the month and year the other such
+    /// photos in this scan have, when they all agree (at least two; with only two it's flagged to check). Scan
+    /// order doesn't matter. Several months: nothing is filled in, the photo offers them instead. Only dates filled
+    /// in this way are redone.
+    private func fillGaps(_ batch: String) {
+        let months = dayTimeMonths(batch)
+        let only = months.count == 1 && months[0].count >= 2 ? months[0] : nil
+        for item in items where item.scanBatch == batch {
+            let filled = item.filledFromSeries && item.dateOverride == item.detectedDate?.date
+            guard let imprint = item.imprintDayTime?.found, let day = imprint.dayOfMonth,
+                  !item.readingDate, !item.batch.hasDate, item.dateOverride == nil || filled else { continue }
+            guard let only, DateDetector.valid(only.year, only.month, day) else {
+                // The other photos no longer agree: take back what was filled in.
+                if filled {
+                    item.timeOverride = nil
+                    item.dateOverride = nil
+                    item.detectedDate = nil
+                    item.filledFromSeries = false
+                    item.seriesNote = nil
+                    item.dateChecked = true
+                }
+                continue
+            }
+            let date = PhotoDate.day(year: only.year, month: only.month, day: day)
+            if filled && item.dateOverride == date { continue }
+            var found = DateDetector.Found(date: date, source: .back, text: "From the other photos in this scan",
+                                           certain: only.count >= 3)
+            found.time = imprint.time
+            item.use(found)
+            item.filledFromSeries = true
+            item.seriesNote = "The front shows only the day and time. The month and year are from the other photos "
+                + "in this scan with the same kind of imprint."
         }
     }
 
@@ -331,11 +388,11 @@ final class ScanSession {
     // MARK: Adding to Photos
 
     func metadata(for item: PhotoItem) -> PhotoMetadata {
-        let date = item.dateOverride ?? batchDate ?? .unknown
-        let when = item.dateOverride != nil ? item.timeOverride : batchTime
-        let text = [item.captionOverride ?? caption, item.backText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let batch = Self.keywordList(keywords).filter { !item.removedKeywords.contains($0) }
-        return PhotoMetadata(date: date, time: when, location: item.ownLocation ? item.locationOverride : location,
+        let date = item.dateOverride ?? item.batch.date ?? .unknown
+        let when = item.dateOverride != nil ? item.timeOverride : item.batch.photoTime
+        let text = [item.captionOverride ?? item.batch.caption, item.backText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let batch = Self.keywordList(item.batch.keywords).filter { !item.removedKeywords.contains($0) }
+        return PhotoMetadata(date: date, time: when, location: item.ownLocation ? item.locationOverride : item.batch.location,
                              caption: text.joined(separator: " — "),
                              keywords: batch + item.extraKeywords + [item.scanBatch])
     }
@@ -344,8 +401,12 @@ final class ScanSession {
     func addToPhotos(_ ids: Set<PhotoItem.ID>? = nil) {
         let toAdd = readyItems.filter { ids?.contains($0.id) ?? true }
         guard !toAdd.isEmpty, !isAdding else { return }
-        guard batchDate != nil else { error = "The batch date isn't valid. Use year, year + month, or a full date."; return }
-        guard batchTimeValid else { error = "The batch time isn't valid. Use for example 14:30, or leave it empty."; return }
+        guard toAdd.allSatisfy({ $0.dateOverride != nil || $0.batch.date != nil }) else {
+            error = "A photo's date isn't valid. Use year, year + month, or a full date."; return
+        }
+        guard toAdd.allSatisfy({ $0.dateOverride != nil || $0.batch.timeValid }) else {
+            error = "A photo's time isn't valid. Use for example 14:30, or leave it empty."; return
+        }
         isAdding = true
         error = nil
         Task {

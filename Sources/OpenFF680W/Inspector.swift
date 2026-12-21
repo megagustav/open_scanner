@@ -86,7 +86,7 @@ struct ItemInspector: View {
                 }
                 PhotoActions(rotate: { item.rotate(clockwiseQuarterTurns: $0) }, remove: { session.remove([item.id]) })
                     .disabled(item.state != .ready)
-                let flags = item.flags(batchDate: session.batchDate ?? .unknown)
+                let flags = item.flags()
                 if !flags.isEmpty {
                     Label(flags.joined(separator: " · "), systemImage: "flag.fill").foregroundStyle(.orange).font(.caption)
                 }
@@ -98,8 +98,8 @@ struct ItemInspector: View {
                 Toggle("Use batch date", isOn: Binding(
                     get: { item.dateOverride == nil },
                     set: { useBatch in
-                        item.dateOverride = useBatch ? nil : (session.batchDate ?? .unknown)
-                        item.timeOverride = useBatch ? nil : session.batchTime
+                        item.dateOverride = useBatch ? nil : (item.batch.date ?? .unknown)
+                        item.timeOverride = useBatch ? nil : item.batch.photoTime
                         loadDateFields()
                     }))
                 }
@@ -111,6 +111,18 @@ struct ItemInspector: View {
                 }
                 if !item.dateCandidates.isEmpty {
                     DateCandidates(item: item) { loadDateFields() }
+                }
+                if let c = item.imprintDayTime, let day = c.found.dayOfMonth {
+                    let typed = !year.isEmpty && !month.isEmpty
+                    let months = session.dayTimeMonths(item.scanBatch)
+                        .filter { DateDetector.valid($0.year, $0.month, day) }.prefix(3)
+                    DayTimeImprint(candidate: c, day: day, canUse: typed,
+                                   months: typed ? [] : months.map { ($0.year, $0.month) },
+                                   inUse: day == Int(self.day) && (c.found.time?.text ?? "") == time) { picked in
+                        if let picked { (year, month) = (String(picked.year), String(picked.month)) }
+                        self.day = String(day)
+                        if let t = c.found.time { time = t.text }
+                    }
                 }
                 if item.settings.detectDates && !item.readingDate {
                     DateSuggestions(session: session, item: item) { loadDateFields() }
@@ -127,29 +139,29 @@ struct ItemInspector: View {
                     if note.isError && !editingDate { NoteText(note.text, isError: true) }
                 } else {
                     // The batch date, shown but not editable here.
-                    DateFields(year: .constant(session.year), month: .constant(session.month),
-                               day: .constant(session.day), time: .constant(session.time))
+                    DateFields(year: .constant(item.batch.year), month: .constant(item.batch.month),
+                               day: .constant(item.batch.day), time: .constant(item.batch.time))
                         .disabled(true)
                 }
             }
 
             Section("Location") {
                 // Without a batch location there's nothing to choose between: the field is the photo's own.
-                if session.location != nil {
+                if item.batch.location != nil {
                     Toggle("Use batch location", isOn: Binding(
                         get: { !item.ownLocation },
                         set: { useBatch in
                             item.ownLocation = !useBatch
-                            item.locationOverride = useBatch ? nil : session.location
+                            item.locationOverride = useBatch ? nil : item.batch.location
                         }))
                 }
-                if item.ownLocation || session.location == nil {
+                if item.ownLocation || item.batch.location == nil {
                     LocationField(location: Binding(
                         get: { item.locationOverride },
                         set: { item.locationOverride = $0; item.ownLocation = $0 != nil }))
                     .id(item.id)  // a fresh field for each photo: nothing typed carries over
                 } else {
-                    LocationField(location: .constant(session.location)).disabled(true)
+                    LocationField(location: .constant(item.batch.location)).disabled(true)
                 }
             }
 
@@ -198,8 +210,8 @@ struct ItemInspector: View {
 
             // Show the batch caption and keywords until this photo is given its own.
             Section("Caption") {
-                CaptionField(caption: Binding(get: { item.captionOverride ?? session.caption },
-                                              set: { item.captionOverride = $0 == session.caption ? nil : $0 }),
+                CaptionField(caption: Binding(get: { item.captionOverride ?? item.batch.caption },
+                                              set: { item.captionOverride = $0 == item.batch.caption ? nil : $0 }),
                              prompt: "Caption for this photo")
                 if item.captionOverride != nil {
                     Button("Use Batch Caption") { item.captionOverride = nil }
@@ -212,7 +224,12 @@ struct ItemInspector: View {
                 // Keywords the app adds by itself (the fields above already show the rest).
                 let typed = Set(ScanSession.keywordList(session.keywordText(for: item)))
                 let automatic = session.metadata(for: item).allKeywords.filter { !typed.contains($0) }
-                if !automatic.isEmpty { NoteText("Also tagged " + automatic.joined(separator: ", ")) }
+                if !automatic.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        NoteText("Added by the app:")
+                        AutoTags(tags: automatic)
+                    }
+                }
             }
 
         }
@@ -224,15 +241,11 @@ struct ItemInspector: View {
         // A printed date read in the background arrives after the panel is shown.
         .onChange(of: item.detectedDate?.date) { loadDateFields() }
         .onChange(of: item.dateCandidates.count) { loadDateFields() }
-        // Showing the batch date: follow changes to it.
-        .onChange(of: [session.year, session.month, session.day, session.time]) {
-            if item.dateOverride == nil { loadDateFields() }
-        }
     }
 
     private func loadDateFields() {
         if item.dateOverride == nil && item.settings.detectDates {
-            (year, month, day, time) = (session.year, session.month, session.day, session.time)
+            (year, month, day, time) = (item.batch.year, item.batch.month, item.batch.day, item.batch.time)
         } else {
             (year, month, day) = dateFieldTexts(item.dateOverride)
             time = item.timeOverride?.text ?? ""
@@ -244,7 +257,7 @@ struct ItemInspector: View {
     private func saveDateFields() {
         // Still showing the batch date: nothing of its own to save.
         if item.dateOverride == nil
-            && (year, month, day, time) == (session.year, session.month, session.day, session.time) { return }
+            && (year, month, day, time) == (item.batch.year, item.batch.month, item.batch.day, item.batch.time) { return }
         if let d = PhotoDate(year: year, month: month, day: day) {
             if d != item.dateOverride { item.dateChecked = true }  // typed by hand
             item.dateOverride = d
@@ -335,6 +348,43 @@ struct DateSuggestions: View {
         case let .season(y, s): return "\(s.rawValue.capitalized) \(y)"
         case let .year(y): return String(y)
         case .unknown: return ""
+        }
+    }
+}
+
+/// The front's day-and-time imprint when no month and year were found: its picture, and a button that adds the
+/// day and time to the month and year typed in, or to a month other photos in the scan with such an imprint have.
+struct DayTimeImprint: View {
+    let candidate: DateCandidate
+    let day: Int
+    let canUse: Bool
+    /// Months other photos in this scan with the same kind of imprint have, when nothing's typed yet.
+    let months: [(year: Int, month: Int)]
+    let inUse: Bool
+    let use: ((year: Int, month: Int)?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let crop = candidate.crop {
+                Image(nsImage: crop).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 64)
+                    .background(Color.black.opacity(0.85))
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            }
+            let when = "day \(day)" + (candidate.found.time.map { ", \($0.text)" } ?? "")
+            if inUse {
+                NoteText("The front's \(when) is used.")
+            } else if canUse {
+                Button("Add the Front's Day and Time (\(when))") { use(nil) }
+            } else if !months.isEmpty {
+                NoteText("The front shows only \(when). Other photos in this scan with this kind of imprint are from:")
+                ForEach(Array(months.enumerated()), id: \.offset) { _, m in
+                    let name = DateFormatter().monthSymbols[max(0, min(11, m.month - 1))]
+                    Button("\(day) \(name) \(String(m.year))" + (candidate.found.time.map { ", \($0.text)" } ?? "")) { use(m) }
+                }
+            } else {
+                NoteText("The front shows only \(when). Type the month and year to add them.")
+            }
         }
     }
 }

@@ -214,7 +214,7 @@ public struct PhotoMetadata: Sendable, Equatable {
     /// Keywords as written: always `scanned`, plus the date keywords, plus the caller's, without repeats.
     public var allKeywords: [String] {
         var seen = Set<String>()
-        return (["scanned"] + date.keywords + keywords).filter { seen.insert($0).inserted }
+        return (date.keywords + keywords).filter { seen.insert($0).inserted }
     }
 
     /// ImageIO properties: IPTC caption/keywords/title (mirrored to XMP by ImageIO) and EXIF date.

@@ -128,7 +128,7 @@ if args.first == "--dates" {
         guard let data = FileManager.default.contents(atPath: path), let img = try? RGBImage(data: data) else { continue }
         let t = Date()
         let front = DateDetector.front(img), back = DateDetector.back(img)
-        func show(_ f: DateDetector.Found?) -> String { f.map { "\($0.date) from “\($0.text)”\($0.certain ? "" : " (guess)")" } ?? "—" }
+        func show(_ f: DateDetector.Found?) -> String { f.map { "\($0.date)\($0.time.map { " " + $0.text } ?? "")\($0.dayOfMonth.map { " day \($0)" } ?? "") from “\($0.text)”\($0.certain ? "" : " (guess)")" } ?? "—" }
         print(String(format: "%@  %.2f s  front: %@  back: %@", path, Date().timeIntervalSince(t), show(front), show(back)))
     }
     exit(0)
@@ -170,7 +170,7 @@ do {
     if case let .suggestion(text, _)? = prepared.backResult {
         fullCaption = [caption, text].filter { !$0.isEmpty }.joined(separator: " — ")
     }
-    let metadata = PhotoMetadata(date: date, caption: fullCaption)
+    let metadata = PhotoMetadata(date: date, caption: fullCaption, keywords: ["scanned"])
     let data = try Pipeline.encode(prepared, metadata: metadata, options: options)
     let ext = options.output.fileExtension
     try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)

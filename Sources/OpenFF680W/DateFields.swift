@@ -1,3 +1,4 @@
+import AppKit
 import Pipeline
 import SwiftUI
 
@@ -25,12 +26,13 @@ struct DateFields: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            // Month and year give way when the clear button appears, so the row never gets wider than the panel.
             HStack(spacing: 8) {
                 ForEach(Self.order, id: \.self) { part in
                     switch part {
-                    case .day: TextField("Day", text: $day, prompt: Text("Day")).frame(width: 38).focused($focus, equals: .day)
-                    case .month: TextField("Month", text: $month, prompt: Text("Month")).frame(width: 84).focused($focus, equals: .month)
-                    case .year: TextField("Year", text: $year, prompt: Text("Year")).frame(width: 52).focused($focus, equals: .year)
+                    case .day: TextField("Day", text: $day, prompt: Text("Day")).frame(minWidth: 30, idealWidth: 38, maxWidth: 38).focused($focus, equals: .day)
+                    case .month: TextField("Month", text: $month, prompt: Text("Month")).frame(minWidth: 56, idealWidth: 84, maxWidth: 84).focused($focus, equals: .month)
+                    case .year: TextField("Year", text: $year, prompt: Text("Year")).frame(minWidth: 40, idealWidth: 52, maxWidth: 52).focused($focus, equals: .year)
                     case .time: EmptyView()
                     }
                 }
@@ -147,15 +149,161 @@ struct CaptionField: View {
     }
 }
 
+/// Keywords as tags, like Photos: type and press comma or Return to make one; click one to select it,
+/// Delete to remove it. Stored as "a, b, c".
 struct KeywordsField: View {
     @Binding var keywords: String
     var prompt: String
 
     var body: some View {
-        HStack(spacing: 6) {
-            TextField("Keywords", text: $keywords, prompt: Text(prompt)).labelsHidden()
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            TokenField(text: $keywords, prompt: prompt)
             if !keywords.isEmpty { ClearButton("Clear the keywords") { keywords = "" } }
         }
+    }
+}
+
+/// An NSTokenField bound to comma-separated text. It grows to fit its tags.
+private struct TokenField: NSViewRepresentable {
+    @Binding var text: String
+    var prompt: String
+
+    func makeNSView(context: Context) -> GrowingTokenField {
+        let field = GrowingTokenField()
+        field.delegate = context.coordinator
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: NSFont.systemFontSize)
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.tokenStyle = .rounded
+        field.completionDelay = 0.2
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: GrowingTokenField, context: Context) {
+        context.coordinator.parent = self
+        field.placeholderString = prompt
+        // Leave the field alone while it's being typed in (unless cleared from outside).
+        let current = Self.tokens(field.objectValue)
+        let wanted = ScanSession.keywordList(text)
+        if current != wanted && (field.currentEditor() == nil || wanted.isEmpty) {
+            field.objectValue = wanted
+            field.invalidateIntrinsicContentSize()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    static func tokens(_ value: Any?) -> [String] {
+        var seen = Set<String>()
+        let raw = (value as? [Any])?.compactMap { $0 as? String } ?? [(value as? String) ?? ""]
+        return raw.flatMap { ScanSession.keywordList($0) }.filter { seen.insert($0).inserted }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTokenFieldDelegate {
+        var parent: TokenField
+        init(_ parent: TokenField) { self.parent = parent }
+
+        private func update(_ field: NSTokenField) {
+            let joined = TokenField.tokens(field.objectValue).joined(separator: ", ")
+            if joined != ScanSession.keywordList(parent.text).joined(separator: ", ") { parent.text = joined }
+            field.invalidateIntrinsicContentSize()
+        }
+
+        func controlTextDidChange(_ note: Notification) {
+            if let field = note.object as? NSTokenField { update(field) }
+        }
+
+        func controlTextDidEndEditing(_ note: Notification) {
+            guard let field = note.object as? NSTokenField else { return }
+            // Whatever was left half-typed becomes a tag too.
+            field.objectValue = TokenField.tokens(field.objectValue)
+            update(field)
+        }
+
+        /// No duplicate tags.
+        func tokenField(_ field: NSTokenField, shouldAdd tokens: [Any], at index: Int) -> [Any] {
+            let existing = (field.objectValue as? [Any])?.enumerated()
+                .filter { $0.offset < index || $0.offset >= index + tokens.count }
+                .compactMap { $0.element as? String } ?? []
+            return tokens.compactMap { $0 as? String }.map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !existing.contains($0) }
+        }
+    }
+}
+
+/// A token field whose height follows its tags, so it wraps onto more lines in a narrow panel.
+final class GrowingTokenField: NSTokenField {
+    override var intrinsicContentSize: NSSize {
+        guard let cell, bounds.width > 0 else { return super.intrinsicContentSize }
+        let fit = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: bounds.width, height: .greatestFiniteMagnitude))
+        return NSSize(width: NSView.noIntrinsicMetric, height: max(22, ceil(fit.height)))
+    }
+
+    private var laidOutWidth: CGFloat = 0
+    override func layout() {
+        super.layout()
+        if bounds.width != laidOutWidth { laidOutWidth = bounds.width; invalidateIntrinsicContentSize() }
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification)
+        invalidateIntrinsicContentSize()
+    }
+}
+
+/// Keywords the app adds by itself (date-unknown, the scan's name): grey tags, not editable.
+struct AutoTags: View {
+    let tags: [String]
+    var body: some View {
+        Flow(spacing: 4) {
+            ForEach(tags, id: \.self) { tag in
+                Text(tag).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
+        }
+    }
+}
+
+/// Lays its views out left to right, wrapping onto new lines.
+struct Flow: Layout {
+    var spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        return CGSize(width: rows.map(\.width).max() ?? 0,
+                      height: rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for i in row.items {
+                let size = subviews[i].sizeThatFits(.unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [(items: [Int], width: CGFloat, height: CGFloat)] {
+        var rows: [(items: [Int], width: CGFloat, height: CGFloat)] = []
+        for (i, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(.unspecified)
+            if let last = rows.last, last.width + spacing + size.width <= width {
+                rows[rows.count - 1] = (last.items + [i], last.width + spacing + size.width, max(last.height, size.height))
+            } else {
+                rows.append(([i], size.width, size.height))
+            }
+        }
+        return rows
     }
 }
 
@@ -183,6 +331,25 @@ struct NoteText: View {
     var body: some View {
         Text(text).font(.caption).foregroundStyle(isError ? .red : .secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A section title with an "Auto" tag on the right while Autodetect Metadata (in Settings) is on.
+struct AutoHeader: View {
+    let title: String
+    let auto: Bool
+    var help = ""
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if auto {
+                Text("Auto").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .help(help + ". Turn off in Settings.")
+            }
+        }
     }
 }
 
@@ -231,7 +398,9 @@ extension View {
     func panel(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).font(.title3.weight(.semibold))
-                .padding(.horizontal, 20).padding(.top, 14)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 10)
+            Divider()
             self
         }
     }

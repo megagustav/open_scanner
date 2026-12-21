@@ -238,7 +238,7 @@ func fixture(_ name: String) throws -> RGBImage {
 
     @Test func keywordsAreMergedWithoutRepeats() {
         let m = PhotoMetadata(date: .month(year: 1998, month: 7), keywords: ["holiday", "scanned"])
-        #expect(m.allKeywords == ["scanned", "date-approx", "date-month", "holiday"])
+        #expect(m.allKeywords == ["date-approx", "date-month", "holiday", "scanned"])
     }
 
     @Test func heicCarriesCaptionKeywordsAndDate() throws {
@@ -251,7 +251,7 @@ func fixture(_ name: String) throws -> RGBImage {
         let iptc = try #require(props[kCGImagePropertyIPTCDictionary] as? [CFString: Any])
         let exif = try #require(props[kCGImagePropertyExifDictionary] as? [CFString: Any])
         #expect(iptc[kCGImagePropertyIPTCCaptionAbstract] as? String == "Ste Maxime, Sommer (äöü)")
-        #expect(iptc[kCGImagePropertyIPTCKeywords] as? [String] == ["scanned", "date-approx", "date-year", "holiday"])
+        #expect(iptc[kCGImagePropertyIPTCKeywords] as? [String] == ["date-approx", "date-year", "holiday"])
         #expect(exif[kCGImagePropertyExifDateTimeOriginal] as? String == "1998:07:01 12:00:00")
     }
 
@@ -350,6 +350,7 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("<16> 03.05 NNN", .back)?.date == .month(year: 2005, month: 3))
         #expect(parse("<16> 03.05 NNN", .back)?.certain == false)   // could be May 2003
         #expect(parse("24.11.92", .back)?.date == .day(year: 1992, month: 11, day: 24))
+        #expect(parse("DSC_4882.Jpe 08/30/04.23", .back)?.date == .day(year: 2004, month: 8, day: 30))
         #expect(parse("14:30", .back) == nil)
         #expect(parse("Juni 2001", .back)?.date == .month(year: 2001, month: 6))
         // Dot-matrix month names read a letter off; a print code before a month/year isn't a day.
@@ -368,6 +369,29 @@ func fixture(_ name: String) throws -> RGBImage {
         #expect(parse("1/24", .back) == nil)
         #expect(parse("4/22", .back) == nil)
         #expect(parse("5/86", .back)?.certain == false)
+        // A camera set to day and time: the back's month and year complete it, as a guess to check.
+        let dt = try #require(DateDetector.dayTime("18 17 31"))
+        #expect(dt.day == 18 && dt.time == PhotoTime(hour: 17, minute: 31))
+        #expect(DateDetector.dayTime("18 1731")?.time == PhotoTime(hour: 17, minute: 31))
+        #expect(DateDetector.dayTime("18 25 31") == nil)
+        var front = DateDetector.Found(date: .unknown, source: .front, text: "18 17 31", certain: false)
+        front.dayOfMonth = 18
+        front.time = PhotoTime(hour: 17, minute: 31)
+        let back = try #require(parse(".5'92.", .back))
+        let both = DateDetector.ordered(front: front, back: back)
+        #expect(both.first?.date == .day(year: 1992, month: 5, day: 18))
+        #expect(both.first?.time == PhotoTime(hour: 17, minute: 31))
+        #expect(both.first?.certain == true)
+        // A month and year that had to be guessed stay a guess.
+        let guessed = DateDetector.ordered(front: front, back: try #require(parse("5/86", .back)))
+        #expect(guessed.first?.date == .day(year: 1986, month: 5, day: 18))
+        #expect(guessed.first?.certain == false)
+        #expect(DateDetector.ordered(front: front, back: nil) == [front])
+        // A phone number's pairs aren't a date; a date with a stamp's number after it still is.
+        #expect(parse("04.94.96.38.27", .back) == nil)
+        #expect(parse("Tel. 04 94 96 38 27", .back) == nil)
+        #expect(parse("24.11.92", .back)?.date == .day(year: 1992, month: 11, day: 24))
+        #expect(parse("DSC_4882.Jpe 08/30/04.23", .back)?.date == .day(year: 2004, month: 8, day: 30))
         // A year written on its own counts; one outside the years prints were made doesn't.
         #expect(parse("Kirmes 1987", .back)?.date == .year(1987))
         // A lab's bracket read as a 4 or a backslash, a frame code before the date.

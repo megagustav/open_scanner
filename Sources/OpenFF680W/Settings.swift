@@ -69,6 +69,8 @@ struct SettingsView: View {
     @AppStorage(SettingKey.skewCorrection) private var skewCorrection = true
     @AppStorage(SettingKey.autoRotate) private var autoRotate = true
     @AppStorage(SettingKey.removeLines) private var removeLines = true
+    @AppStorage(SettingKey.readBacks) private var readBacks = true
+    @AppStorage(SettingKey.detectDates) private var detectDates = false
 
     private var optimised: Bool { output == Pipeline.Output.optimised.rawValue }
 
@@ -128,6 +130,25 @@ struct SettingsView: View {
                     .disabled(optimised)
             } header: {
                 header("Raw Output", .raw)
+            }
+
+            // Not about the output like the two above: a line sets it apart.
+            Section {
+                Text("Automatically reads a photo's date from the front or back of the print, and adds written "
+                     + "notes to the photo's caption.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                VStack(spacing: 14) {
+                    Divider()
+                    HStack {
+                        Text("Autodetect Metadata")
+                        Spacer()
+                        // One switch for both: reading the date and reading what's written on the back.
+                        Toggle("Autodetect Metadata", isOn: Binding(get: { detectDates && readBacks },
+                                                                    set: { detectDates = $0; readBacks = $0 }))
+                            .labelsHidden().toggleStyle(.switch)
+                    }
+                }
             }
         }
         .formStyle(.grouped)

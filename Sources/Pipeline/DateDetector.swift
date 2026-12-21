@@ -24,12 +24,32 @@ public enum DateDetector {
         public var region: CGRect?
         /// Clockwise quarter turns that make the region read the right way up.
         public var turns = 0
+        /// The time of day, from a camera set to print the day and time ("18 17:31").
+        public var time: PhotoTime?
+        /// Such an imprint's day of the month, before the back's month and year are added (`date` is unknown).
+        public var dayOfMonth: Int?
+
+        public init(date: PhotoDate, source: Source, text: String, certain: Bool, region: CGRect? = nil, turns: Int = 0) {
+            self.date = date
+            self.source = source
+            self.text = text
+            self.certain = certain
+            self.region = region
+            self.turns = turns
+        }
     }
 
     /// Both sides' dates, the one to use first. The front's (when it was taken) normally wins over the back's
     /// (when it was printed), but a photo can't be printed before it was taken, and years between the two
     /// usually mean the camera's clock was never set: then the back's, flagged for a check.
     public static func ordered(front: Found?, back: Found?) -> [Found] {
+        // A camera set to day and time ("18 17:31") leaves out the month and year: the lab's back print has them.
+        // Without a month and year on the back, the day and time are still kept, last (their date is unknown),
+        // to complete a date typed in later.
+        if let front, let day = front.dayOfMonth {
+            return withDay(day, front, back: back).map { [$0] + (back.map { [$0] } ?? []) }
+                ?? ordered(front: nil, back: back) + [front]
+        }
         // Prints being scanned are old: a recent date is far more likely a misreading. Keep it, but for a check,
         // and behind a date from the years prints were made.
         func checked(_ f: Found?) -> Found? {
@@ -59,6 +79,35 @@ public enum DateDetector {
         return [unsure, front]
     }
 
+    /// The back's month and year with the front's day and time: "18 17:31" and ".5'92" make 18 May 1992, 17:31.
+    /// As sure as the back's reading (the front's is only used when every digit read cleanly). The lab printed
+    /// the month it developed the film, rarely a month after the photo was taken: not worth a check each time.
+    static func withDay(_ day: Int, _ front: Found, back: Found?) -> Found? {
+        guard let back, plausibleYears.contains(yearOf(back.date)) else { return nil }
+        let (y, m): (Int, Int)
+        switch back.date {
+        case let .month(by, bm), let .day(by, bm, _): (y, m) = (by, bm)
+        default: return nil
+        }
+        guard valid(y, m, day) else { return nil }
+        var f = Found(date: .day(year: y, month: m, day: day), source: .front, text: front.text, certain: back.certain,
+                      region: front.region, turns: front.turns)
+        f.time = front.time
+        return f
+    }
+
+    /// A camera imprint of the day of the month and the time: "18 17:31", the colon often lost or read as an
+    /// apostrophe ("18 17 31", "18 17'31", "18 1731").
+    static func dayTime(_ text: String) -> (day: Int, time: PhotoTime)? {
+        let pattern = #"^\s*(\d{1,2})\s+([01]?\d|2[0-3])\s*['.:]?\s*([0-5]\d)\s*$"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let match = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        func g(_ i: Int) -> Int? { Range(match.range(at: i), in: text).flatMap { Int(text[$0]) } }
+        guard let d = g(1), (1...31).contains(d), let h = g(2), let min = g(3),
+              let time = PhotoTime(hour: h, minute: min) else { return nil }
+        return (d, time)
+    }
+
     // MARK: Reading images
 
     /// The camera's imprint on the front. Only orange/red light pixels are kept, so the picture itself can't be
@@ -84,6 +133,8 @@ public enum DateDetector {
     static func scoredFront(_ readings: [SevenSegment.Reading], upright: Bool) -> (found: Found, score: Int)? {
         // The right way up gives a valid date, ideally with the apostrophe before the year, in the imprint years.
         var best: (found: Found, score: Int)?
+        // A day and a time ("18 17:31"): only when no date is found, and only from a clean reading.
+        var dayAndTime: (found: Found, score: Int)?
         // Every way up: the camera may have been held upside down, so even an upright picture's imprint can be.
         // A low mark after a group is an apostrophe seen upside down: the other way up is the right one.
         let flipped = readings.filter(\.upsideDownApostrophe)
@@ -97,6 +148,14 @@ public enum DateDetector {
             let regroup = reading.text.contains(" ") && reading.exact >= reading.digits - 1
             let texts = ([reading.text] + reading.variants).flatMap { regroup ? [$0] + regrouped($0) : [$0] }
             for (k, text) in texts.enumerated() {
+                if k == 0, reading.exact == reading.digits, let (day, time) = dayTime(text),
+                   reading.exact > dayAndTime?.score ?? -1 {
+                    var f = Found(date: .unknown, source: .front, text: text, certain: false,
+                                  region: reading.region, turns: reading.turns)
+                    f.time = time
+                    f.dayOfMonth = day
+                    dayAndTime = (f, reading.exact)
+                }
                 guard let found = parse([text], source: .front) else { continue }
                 let plausible = imprintYears.contains(yearOf(found.date))
                 if k > 0 && (best.map { imprintYears.contains(yearOf($0.found.date)) } ?? false) { break }
@@ -112,7 +171,7 @@ public enum DateDetector {
                 }
             }
         }
-        return best
+        return best ?? dayAndTime
     }
 
     /// Where `found` was read, with some room around it, turned so it reads the right way up.
@@ -459,7 +518,7 @@ public enum DateDetector {
         return y >= 70 ? 1900 + y : 2000 + y
     }
 
-    static func valid(_ y: Int, _ m: Int, _ d: Int?) -> Bool {
+    public static func valid(_ y: Int, _ m: Int, _ d: Int?) -> Bool {
         let year = Calendar.current.component(.year, from: Date())
         guard (1900...year).contains(y), (1...12).contains(m) else { return false }
         guard let d else { return true }
@@ -469,7 +528,9 @@ public enum DateDetector {
 
     /// "'92 11 24", "25 5 '90", "24.11.92", "11/24/1992".
     static func threePart(_ line: String, raw: String, source: Source, dayFirst: Bool) -> [Found] {
-        let pattern = #"(?<![\d:\p{L}])('?)(\d{1,4})\s*([\s./\-])\s*('?)(\d{1,2})\s*([\s./\-])\s*('?)(\d{1,4})(?![\d:])"#
+        // Not part of a longer chain of numbers: "04.94.96.38.27" is a phone number, not 4 April 1996. One
+        // more number after it is fine ("08/30/04.23", the time's colon misread).
+        let pattern = #"(?<![\d:\p{L}])(?<!\d[./\-])(?<!\d[./\-]\s)('?)(\d{1,4})\s*([\s./\-])\s*('?)(\d{1,2})\s*([\s./\-])\s*('?)(\d{1,4})(?![\d:])(?!\s?[./\-]\s?\d{1,2}\s?[./\-]\s?\d)"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
         var out: [Found] = []
         for m in re.matches(in: line, range: NSRange(line.startIndex..., in: line)) {

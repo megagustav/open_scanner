@@ -23,7 +23,7 @@ struct MultiInspector: View {
     @State private var captionUndo: [PhotoItem.ID: String?]?
     @State private var keywordsUndo: [PhotoItem.ID: ([String], [String])]?
 
-    struct DateTexts: Equatable { var year = "", month = "", day = "", time = "" }
+    struct DateTexts: Hashable { var year = "", month = "", day = "", time = "" }
 
     private var count: Int { items.count }
     private var ids: Set<PhotoItem.ID> { Set(items.map(\.id)) }
@@ -73,9 +73,6 @@ struct MultiInspector: View {
         .formStyle(.grouped)
         .panel("Details")
         .onAppear { load(); forgetUndo() }
-        // Follow changes made in the Next Scan column.
-        .onChange(of: [session.year, session.month, session.day, session.time, session.caption, session.keywords]) { load() }
-        .onChange(of: session.location) { load() }
         .onChange(of: ids) { load(); forgetUndo() }
         // Typing applies to all the selected photos.
         .onChange(of: date) { if date != loadedDate && !dateStatus.isError { setDate() } }
@@ -88,8 +85,10 @@ struct MultiInspector: View {
 
     private var allEmpty: Bool { date == DateTexts() }
 
-    private var batchDateTexts: DateTexts {
-        DateTexts(year: session.year, month: session.month, day: session.day, time: session.time)
+    /// The date the photos were scanned with, when they all share it.
+    private var batchDateTexts: DateTexts? {
+        let all = Set(items.map { DateTexts(year: $0.batch.year, month: $0.batch.month, day: $0.batch.day, time: $0.batch.time) })
+        return all.count == 1 ? all.first : nil
     }
 
     private var dateStatus: (text: String, isError: Bool) {
@@ -104,7 +103,7 @@ struct MultiInspector: View {
     private func setDate() {
         if dateUndo == nil { dateUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ($0.dateOverride, $0.timeOverride)) }) }
         // Empty, or the same as the batch: the photos follow the batch date.
-        let newDate = allEmpty || date == batchDateTexts ? nil : PhotoDate(year: date.year, month: date.month, day: date.day)
+        let newDate = allEmpty || (date == batchDateTexts && date != DateTexts()) ? nil : PhotoDate(year: date.year, month: date.month, day: date.day)
         for item in items {
             item.dateOverride = newDate
             item.timeOverride = newDate == nil ? nil : PhotoTime(date.time)
@@ -142,16 +141,16 @@ struct MultiInspector: View {
     // MARK: Caption and keywords
 
     private var captionPrompt: String {
-        let captions = Set(items.map { $0.captionOverride ?? session.caption })
+        let captions = Set(items.map { $0.captionOverride ?? $0.batch.caption })
         if captions.count > 1 { return "Different captions" }
-        return session.caption.isEmpty ? "Caption for these photos" : session.caption
+        return captions.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Caption for these photos"
     }
 
     private func forgetUndo() { dateUndo = nil; placeUndo = nil; captionUndo = nil; keywordsUndo = nil }
 
     private func setCaption() {
         if captionUndo == nil { captionUndo = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.captionOverride) }) }
-        for item in items { item.captionOverride = caption == session.caption ? nil : caption }
+        for item in items { item.captionOverride = caption == item.batch.caption ? nil : caption }
         loadedCaption = caption
     }
 
@@ -186,7 +185,7 @@ struct MultiInspector: View {
     /// Fill the fields with what all the photos have in common.
     private func load() {
         if items.allSatisfy({ $0.dateOverride == nil }) {
-            date = batchDateTexts
+            date = batchDateTexts ?? DateTexts()
         } else if let first = items.first,
            items.allSatisfy({ $0.dateOverride == first.dateOverride && $0.timeOverride == first.timeOverride }) {
             let t = dateFieldTexts(first.dateOverride)
@@ -195,10 +194,10 @@ struct MultiInspector: View {
             date = DateTexts()
         }
         loadedDate = date
-        let places = Set(items.map { $0.ownLocation ? $0.locationOverride : session.location })
+        let places = Set(items.map { $0.ownLocation ? $0.locationOverride : $0.batch.location })
         place = places.count == 1 ? (places.first ?? nil) : nil
         loadedPlace = place
-        let captions = Set(items.map { $0.captionOverride ?? session.caption })
+        let captions = Set(items.map { $0.captionOverride ?? $0.batch.caption })
         caption = captions.count == 1 ? (captions.first ?? "") : ""
         loadedCaption = caption
         let lists = items.map { ScanSession.keywordList(session.keywordText(for: $0)) }

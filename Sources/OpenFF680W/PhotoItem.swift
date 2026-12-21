@@ -18,6 +18,8 @@ final class PhotoItem: Identifiable {
     let folder: URL
     let scanBatch: String
     let settings: ScanSettings
+    /// The Next Scan panel as it was when this photo came in. Changing the panel later doesn't touch it.
+    let batch: BatchValues
 
     var state: State = .processing
     var prepared: Pipeline.Prepared?
@@ -26,6 +28,8 @@ final class PhotoItem: Identifiable {
 
     /// Text for the caption, from the back; prefilled with the suggestion.
     var backText = ""
+    /// A camera's day-and-time imprint ("18 17:31") with no month and year found for it.
+    var imprintDayTime: DateCandidate?
     var backAlternatives: [String] = []
     var backResult: BackReader.Result?
     /// Set once the user has looked at (or edited) the back text.
@@ -38,6 +42,8 @@ final class PhotoItem: Identifiable {
     var seriesYear: Int?
     /// The printed date was read with one digit off from the rest of the scan, and taken as the look-alike.
     var seriesNote: String?
+    /// The date was filled in from the photos scanned before and after it (same month and year).
+    var filledFromSeries = false
     /// Every date found (front first), each with a close-up of where it is.
     var dateCandidates: [DateCandidate] = []
     /// The printed date is still being read (in the background, while scanning goes on).
@@ -73,11 +79,20 @@ final class PhotoItem: Identifiable {
         }
     }
 
-    init(id: UUID = UUID(), folder: URL, scanBatch: String, settings: ScanSettings) {
+    init(id: UUID = UUID(), folder: URL, scanBatch: String, settings: ScanSettings, batch: BatchValues? = nil) {
         self.id = id
         self.folder = folder
         self.scanBatch = scanBatch
         self.settings = settings
+        // A new scan saves the panel's values next to its files; one from last time reads them back.
+        let file = folder.appendingPathComponent("batch.json")
+        if let batch {
+            self.batch = batch
+            try? JSONEncoder().encode(batch).write(to: file)
+        } else {
+            self.batch = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(BatchValues.self, from: $0) }
+                ?? BatchValues()
+        }
         // `didSet` doesn't run in init: read what was saved directly.
         let saved = try? String(contentsOf: folder.appendingPathComponent("picture-side.txt"), encoding: .utf8)
         _pictureSide = saved.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -99,6 +114,7 @@ final class PhotoItem: Identifiable {
         dateCandidates = []
         seriesYear = nil
         seriesNote = nil
+        filledFromSeries = false
         dateChecked = true
         thumbnailShown = false
     }
@@ -136,6 +152,8 @@ final class PhotoItem: Identifiable {
     }
 
     func use(_ found: DateDetector.Found) {
+        // A camera's day-and-time imprint gives the time too; switching away from it takes that time off again.
+        if found.time != nil || detectedDate?.time != nil { timeOverride = found.time }
         detectedDate = found
         dateOverride = found.date
         dateChecked = found.certain
@@ -160,7 +178,8 @@ final class PhotoItem: Identifiable {
     }
 
     /// Things to look at before adding, shown as badges.
-    func flags(batchDate: PhotoDate) -> [String] {
+    func flags() -> [String] {
+        let batchDate = batch.date ?? .unknown
         var f: [String] = []
         if let p = prepared, p.flags.contains(.checkRotation) { f.append("Check rotation") }
         if backResult == .unreadable && backText.isEmpty { f.append("Back unreadable") }
@@ -185,4 +204,18 @@ extension PhotoDate {
         default: nil
         }
     }
+}
+
+/// What the Next Scan panel held: date, time, location, caption and keywords for the photos scanned with it.
+struct BatchValues: Codable, Equatable, Sendable {
+    var year = "", month = "", day = "", time = ""
+    var location: PhotoLocation?
+    var caption = ""
+    var keywords = "scanned"
+
+    var date: PhotoDate? { PhotoDate(year: year, month: month, day: day) }
+    var photoTime: PhotoTime? { PhotoTime(time) }
+    var timeValid: Bool { time.trimmingCharacters(in: .whitespaces).isEmpty || photoTime != nil }
+    /// A real date was typed (not left empty, and not invalid).
+    var hasDate: Bool { date.map { $0 != .unknown } ?? false }
 }
