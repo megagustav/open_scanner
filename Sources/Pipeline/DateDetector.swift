@@ -28,6 +28,8 @@ public enum DateDetector {
         public var time: PhotoTime?
         /// Such an imprint's day of the month, before the back's month and year are added (`date` is unknown).
         public var dayOfMonth: Int?
+        /// Read from a digital camera's date-and-time stamp, with the year in full.
+        public var isDigitalStamp = false
         /// The text reader's best confidence for this date (back only; Vision gives 0.3, 0.5 or 1).
         public var confidence: Float = 1
 
@@ -120,6 +122,8 @@ public enum DateDetector {
     /// `upright`: the picture is known to be the right way up, so the imprint is level or (portrait shots) sideways,
     /// never upside down.
     public static func front(_ picture: RGBImage, upright: Bool = false) -> Found? {
+        // A digital camera's yellow date-and-time stamp.
+        if let stamped = digitalStamp(picture) { return stamped }
         let (hit, share) = imprintPixels(picture)
         let byColour = share > 0.00002
             ? scoredFront(SevenSegment.read(mask: hit, width: picture.width, height: picture.height), upright: upright) : nil
@@ -431,6 +435,75 @@ public enum DateDetector {
             }
         }
         return total > 0 ? Double(blue) / Double(total) : 0
+    }
+
+    /// The yellow date and time a digital camera stamps into its photos, as dark ink on white.
+    public static func yellowInk(_ img: RGBImage) -> (RGBImage, Double) {
+        var out = [UInt8](repeating: 255, count: img.width * img.height * 4)
+        var hits = 0
+        img.pixels.withUnsafeBufferPointer { px in
+            for p in 0..<(img.width * img.height) {
+                // Stamped along an edge or in a corner, never in the middle (yellow clothes, a sunflower).
+                let x = p % img.width, y = p / img.width
+                guard x * 4 < img.width || x * 4 > img.width * 3 || y * 4 < img.height || y * 4 > img.height * 3 else { continue }
+                let i = p * 4
+                let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
+                // Yellow to ochre (the stamp is muted printed over a dark scene): red and green up, blue well
+                // below. Wood and sand pass too; only a full date read from it counts.
+                if r >= 120, g >= 100, r - g <= 60, g - b >= 40, r - b >= 60 {
+                    out[i] = 0; out[i + 1] = 0; out[i + 2] = 0
+                    hits += 1
+                }
+            }
+        }
+        // A white margin (text at the very edge is read short, "007/03/14") and a slight blur that joins the
+        // strokes the colour test leaves broken.
+        let pad = 48, w = img.width + pad * 2, h = img.height + pad * 2
+        var framed = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<img.height {
+            let from = y * img.width * 4, to = ((y + pad) * w + pad) * 4
+            framed.replaceSubrange(to..<(to + img.width * 4), with: out[from..<(from + img.width * 4)])
+        }
+        let plain = RGBImage(width: w, height: h, pixels: framed)
+        let share = Double(hits) / Double(max(1, img.width * img.height))
+        let ci = CIImage(cgImage: plain.cgImage())
+        let soft = ci.clampedToExtent().applyingGaussianBlur(sigma: 1.5).cropped(to: ci.extent)
+        guard let cg = CIContext().createCGImage(soft, from: ci.extent), let r = try? RGBImage(cgImage: cg) else { return (plain, share) }
+        return (r, share)
+    }
+
+    /// A digital photo's stamped date and time, "2007/03/14 18:56", read every way up. Only a full
+    /// four-digit year, month and day count (the type is clean, so a read is sure); the time comes along.
+    public static func digitalStamp(_ picture: RGBImage) -> Found? {
+        let (ink, share) = yellowInk(picture)
+        if ProcessInfo.processInfo.environment["DATELINES"] != nil { print("yellow share", share) }
+        guard share > 0.0002 else { return nil }
+        let pattern = #"((?:19|20)\d\d)\s*[/.\-]\s*(\d{1,2})\s*[/.\-]\s*(\d{1,2})(?:\s+(\d{1,2})\s*[:.]\s*(\d\d))?"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        var all: [(Found, Float)] = []
+        for turns in 0..<4 {
+            for (raw, box, confidence, upright) in recogniseLines(ink.rotated(clockwiseQuarterTurns: turns), maxSide: 3000) {
+                // Look-alikes in the stamp's font: O for 0, l and I for 1.
+                let line = String(raw.map { "Oo".contains($0) ? "0" : "lI|".contains($0) ? "1" : $0 })
+                if ProcessInfo.processInfo.environment["DATELINES"] != nil { print("stamp turn \(turns) \(confidence) \(line)") }
+                guard let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { continue }
+                func n(_ k: Int) -> Int? { Range(m.range(at: k), in: line).flatMap { Int(line[$0]) } }
+                guard let y = n(1), let mo = n(2), let d = n(3), valid(y, mo, d),
+                      y <= Calendar.current.component(.year, from: Date()) else { continue }
+                // The box is in the padded image: back to the picture's own.
+                let u = SevenSegment.unturned(box, turns: turns)
+                let px = 48.0 / Double(picture.width), py = 48.0 / Double(picture.height)
+                let region = CGRect(x: u.minX * (1 + 2 * px) - px, y: u.minY * (1 + 2 * py) - py,
+                                    width: u.width * (1 + 2 * px), height: u.height * (1 + 2 * py))
+                var f = Found(date: .day(year: y, month: mo, day: d), source: .front, text: line, certain: true,
+                              region: region, turns: (turns + upright) % 4)
+                f.isDigitalStamp = true
+                if let h = n(4), let mi = n(5), h < 24, mi < 60 { f.time = PhotoTime(hour: h, minute: mi) }
+                all.append((f, confidence))
+            }
+        }
+        // Read upside down too: the most confident reading, with a time if one has it.
+        return all.max { ($0.0.time != nil ? 1 : 0, $0.1) < ($1.0.time != nil ? 1 : 0, $1.1) }?.0
     }
 
     /// Only the bluish ink, by how much bluer than red it is: a pale stamp is barely darker than the paper,

@@ -573,6 +573,23 @@ func fixture(_ name: String) throws -> RGBImage {
         return try RGBImage(cgImage: try #require(ctx.makeImage()))
     }
 
+    /// A digital camera's ochre date-and-time stamp running up the edge of a dark picture: the date and the time.
+    @Test func readsADigitalStamp() throws {
+        let dark = RGBImage(width: 1400, height: 1000, pixels: [UInt8](repeating: 0, count: 1400 * 1000 * 4).enumerated()
+            .map { $0.offset % 4 == 3 ? 255 : [45, 50, 70][$0.offset % 4] })
+        let stamped = try drawn("2007/03/14 18:56", on: dark, colour: CGColor(srgbRed: 0.68, green: 0.56, blue: 0.3, alpha: 1),
+                                size: 34, at: CGPoint(x: 1000, y: 60))
+        // Turned a quarter so the stamp runs up the side, as on a portrait print scanned sideways.
+        let found = try #require(DateDetector.front(stamped.rotated(clockwiseQuarterTurns: 1)))
+        #expect(found.date == .day(year: 2007, month: 3, day: 14))
+        #expect(found.time == PhotoTime(hour: 18, minute: 56))
+        #expect(found.certain && found.isDigitalStamp)
+        // Yellow in the middle of a picture (a sunflower, a raincoat) is never read.
+        let middle = try drawn("2007/03/14 18:56", on: dark, colour: CGColor(srgbRed: 0.68, green: 0.56, blue: 0.3, alpha: 1),
+                               size: 34, at: CGPoint(x: 450, y: 490))
+        #expect(DateDetector.digitalStamp(middle) == nil)
+    }
+
     /// Real scans: a faded pink imprint on a light wall and a red one on a dark background, both upside down
     /// (the photos went in upside down).
     @Test func readsRealImprints() throws {

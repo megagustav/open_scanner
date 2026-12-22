@@ -156,8 +156,9 @@ final class PhotoItem: Identifiable {
         dateCandidates = candidates
         // A date from after prints like these were made (2024 from ":8'94", a '9 read as '0 or '2) isn't filled in:
         // it stays a candidate, one click away, and the photo shows "No date" until it's checked.
+        // A digital camera's stamp ("2007/03/14 18:56") prints the whole year: any year up to now is fine.
         guard let found = candidates.first(where: { c in
-            c.found.date.year.map { DateDetector.plausibleYears.contains($0) } ?? true
+            c.found.isDigitalStamp || (c.found.date.year.map { DateDetector.plausibleYears.contains($0) } ?? true)
         })?.found, dateOverride == nil else { return }
         use(found)
     }
