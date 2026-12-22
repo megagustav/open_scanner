@@ -130,9 +130,13 @@ final class PlaceSearch: NSObject, MKLocalSearchCompleterDelegate {
     }
 
     func resolve(_ completion: MKLocalSearchCompletion) async -> PhotoLocation? {
-        guard let item = try? await MKLocalSearch(request: MKLocalSearch.Request(completion: completion)).start().mapItems.first
-        else { return nil }
-        let c = item.placemark.coordinate
+        // The completion-handler form, taking out only the coordinate: the macOS 15 SDK doesn't mark
+        // MKLocalSearch.Response as Sendable, so the async start() doesn't compile there.
+        let search = MKLocalSearch(request: MKLocalSearch.Request(completion: completion))
+        let found: CLLocationCoordinate2D? = await withCheckedContinuation { done in
+            search.start { response, _ in done.resume(returning: response?.mapItems.first?.placemark.coordinate) }
+        }
+        guard let c = found else { return nil }
         let name = completion.subtitle.isEmpty ? completion.title : "\(completion.title), \(completion.subtitle)"
         return PhotoLocation(name: name, latitude: c.latitude, longitude: c.longitude)
     }

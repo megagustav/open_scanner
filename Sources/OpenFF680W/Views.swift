@@ -37,9 +37,11 @@ struct ContentView: View {
                         .help("Scan everything in the feeder (⌘N)")
                 }
             }
+            #if compiler(>=6.2)
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
+            #endif
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     session.addToPhotos()
@@ -493,11 +495,15 @@ struct IncomingCell: View {
 extension View {
     /// A filled button in the system accent colour, also inside the toolbar.
     @ViewBuilder func prominentToolbarButton() -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             self.buttonStyle(.glassProminent).tint(.accentColor)
         } else {
             self.buttonStyle(.borderedProminent).tint(.accentColor)
         }
+        #else
+        self.buttonStyle(.borderedProminent).tint(.accentColor)
+        #endif
     }
 }
 
@@ -517,17 +523,24 @@ struct ThumbnailSizeSlider: View {
     }
 }
 
+// The drag-container APIs are only in the macOS 26 SDK (Swift 6.2, Xcode 26); `#if compiler(>=6.2)` keeps them
+// out of builds with an older SDK, such as the macOS 15 Command Line Tools, where a drag takes one photo.
 extension View {
     /// Drag a photo out of the grid; on macOS 26 a drag takes the whole selection along.
     @ViewBuilder func photoDrag(_ id: PhotoItem.ID, session: ScanSession) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             self.draggable(containerItemID: id)
         } else {
             if let photo = session.dragged(id) { self.draggable(photo) } else { self }
         }
+        #else
+        if let photo = session.dragged(id) { self.draggable(photo) } else { self }
+        #endif
     }
 
     @ViewBuilder func photoDragContainer(session: ScanSession) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             self.dragContainer(for: DraggedPhoto.self) { ids in
                 // Dragging a selected photo takes the selection; any other photo goes alone.
@@ -540,5 +553,8 @@ extension View {
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 }
