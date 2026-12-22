@@ -85,7 +85,7 @@ All steps have been tested on real scans; times are for one 15 × 10 cm photo on
 
 ## The app: OpenFF680W
 
-Swift and SwiftUI, macOS 27, built into `dist/OpenFF680W.app` by `scripts/build-app.sh`. One window:
+Swift and SwiftUI, macOS 15 or later (with the newer look and features on macOS 26 and later), built into `dist/OpenFF680W.app` by `scripts/build-app.sh`. One window:
 
 1. **Batch panel** (set before feeding):
    - Date: day / month / year fields, any can be left empty.
@@ -143,14 +143,17 @@ open_scanner/
    - Line detection now averages 8 strips across the width: line-free scans score ~3–4, scans with lines 23–95, cut-off 10. Some prints show no lines at all (the door photo).
    - Lossless mode copies the scanner's JPEG without re-compressing; rotation is only an orientation tag.
    - Vision's text recognition needs about a minute of one-time setup per newly installed program. The app should warm it up in the background at launch.
-4. **App.** Built and tried on the scanner: OpenFF680W scans, processes, shows flags and the review panel (back picture, editable back text, per-photo date, preview of caption and keywords), and brings back unsaved scans after a restart. Still to try: adding to Photos from the app; removing and rotating in the review.
-5. **Polish.** Scanner button support, remembering the last batch settings, app icon, notarised build.
+4. ~~**App.**~~ Done: OpenFF680W scans, processes, shows flags and the review panel (back picture, editable back text, per-photo date, preview of caption and keywords), removes and rotates photos in the review, adds them to Photos, and brings back unsaved scans after a restart.
+5. **Polish** (open). Scanner button support, remembering the last batch settings, app icon, notarised build.
 
-## Still to test
+## Test results
 
-- A photo fed in clearly crooked: does skew correction plus the 1 mm trim still give clean corners?
-- A bright photo (beach, snow): does gamma 1.8 clip the highlights?
-- Other print sizes (13 × 9, 10 × 10, panoramas) and the scanner's maximum length.
-- Glossy versus matte prints, and the dust-streak issue that FastFoto's "Reduce lines and streaks" targets (not seen yet).
-- More handwriting: ballpoint, pencil, old German script.
-- Photos with no faces, to see how often rotation gets flagged.
+All fine in use on the scanner, over more than 1,000 photos scanned with the app:
+
+- **Crooked photos:** skew correction and the 1 mm trim give clean corners.
+- **Bright photos:** no clipped highlights so far.
+- **Print sizes:** panoramas and very small photos both work.
+- **Glossy and matte prints:** both scan well.
+- **Handwriting:** hit or miss, but acceptable; the back text stays editable in the review.
+- **Rotation:** photos with no faces, and group photos, often come out upside down. Feeding them the right way up
+  avoids it.
