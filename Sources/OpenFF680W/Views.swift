@@ -4,13 +4,12 @@ import SwiftUI
 
 struct ContentView: View {
     @Bindable var session: ScanSession
-    @AppStorage(SettingKey.readBacks) private var readBacks = true
     @AppStorage(SettingKey.output) private var output = Pipeline.Output.optimised.rawValue
 
     var body: some View {
         VStack(spacing: 0) {
             HSplitView {
-                BatchPanel(session: session, readBacks: $readBacks)
+                BatchPanel(session: session)
                     .frame(minWidth: sideWidth, maxWidth: sideWidth, maxHeight: .infinity)
                 PhotoGrid(session: session)
                     .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -128,8 +127,7 @@ struct CleaningHelp: View {
 struct BatchPanel: View {
     @Bindable var session: ScanSession
     @State private var editingDate = false
-    @Binding var readBacks: Bool
-    @AppStorage(SettingKey.detectDates) private var detectDates = false
+    @AppStorage(SettingKey.autodetect) private var autodetect = false
 
     var body: some View {
         Form {
@@ -139,7 +137,7 @@ struct BatchPanel: View {
                 let note = dateNote(date: session.batchDate, timeText: session.time)
                 if note.isError && !editingDate { NoteText(note.text, isError: true) }
             } header: {
-                AutoHeader(title: "Date and Time", auto: detectDates && !session.hasTypedDate,
+                AutoHeader(title: "Date and Time", auto: autodetect && !session.hasTypedDate,
                            help: "Dates printed on a photo (front or back) are read and used instead")
             }
             Section("Location") {
@@ -148,7 +146,7 @@ struct BatchPanel: View {
             Section {
                 CaptionField(caption: $session.caption, prompt: "Caption for every photo")
             } header: {
-                AutoHeader(title: "Caption", auto: readBacks,
+                AutoHeader(title: "Caption", auto: autodetect,
                            help: "What's written on the back is added to each photo's caption")
             }
             Section("Keywords") {

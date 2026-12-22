@@ -10,19 +10,30 @@ enum SettingKey {
     static let skewCorrection = "skewCorrection"
     static let autoRotate = "autoRotate"
     static let removeLines = "removeLines"
-    static let readBacks = "readBacks"
-    static let detectDates = "detectDates"
+    /// One switch for reading the date off a photo and adding what's written on its back to the caption.
+    static let autodetect = "autodetectMetadata"
 
     static func registerDefaults() {
+        migrateAutodetect()
         UserDefaults.standard.register(defaults: [
             output: Pipeline.Output.optimised.rawValue,
             quality: 90,
             skewCorrection: true,
             autoRotate: true,
             removeLines: true,
-            readBacks: true,
-            detectDates: false,
+            autodetect: false,
         ])
+    }
+
+    /// Autodetect used to be two settings, "readBacks" and "detectDates", that defaulted differently: the switch
+    /// showed off while backs were still read. It's on now only if both were on.
+    private static func migrateAutodetect() {
+        let d = UserDefaults.standard
+        guard d.object(forKey: autodetect) == nil,
+              d.object(forKey: "readBacks") != nil || d.object(forKey: "detectDates") != nil else { return }
+        d.set(d.bool(forKey: "readBacks") && d.bool(forKey: "detectDates"), forKey: autodetect)
+        d.removeObject(forKey: "readBacks")
+        d.removeObject(forKey: "detectDates")
     }
 }
 
@@ -39,14 +50,15 @@ struct ScanSettings: Sendable {
     static func current() -> ScanSettings {
         let d = UserDefaults.standard
         let q = d.integer(forKey: SettingKey.quality)
+        let autodetect = d.bool(forKey: SettingKey.autodetect)
         return ScanSettings(
             output: Pipeline.Output(rawValue: d.string(forKey: SettingKey.output) ?? "") ?? .optimised,
             quality: [80, 90, 100].contains(q) ? q : 90,
             skewCorrection: d.bool(forKey: SettingKey.skewCorrection),
             autoRotate: d.bool(forKey: SettingKey.autoRotate),
             removeLines: d.bool(forKey: SettingKey.removeLines),
-            readBacks: d.bool(forKey: SettingKey.readBacks),
-            detectDates: d.bool(forKey: SettingKey.detectDates))
+            readBacks: autodetect,
+            detectDates: autodetect)
     }
 
     /// Raw output is the scanner's own image: no straightening either.
@@ -69,8 +81,7 @@ struct SettingsView: View {
     @AppStorage(SettingKey.skewCorrection) private var skewCorrection = true
     @AppStorage(SettingKey.autoRotate) private var autoRotate = true
     @AppStorage(SettingKey.removeLines) private var removeLines = true
-    @AppStorage(SettingKey.readBacks) private var readBacks = true
-    @AppStorage(SettingKey.detectDates) private var detectDates = false
+    @AppStorage(SettingKey.autodetect) private var autodetect = false
 
     private var optimised: Bool { output == Pipeline.Output.optimised.rawValue }
 
@@ -143,9 +154,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Autodetect Metadata")
                         Spacer()
-                        // One switch for both: reading the date and reading what's written on the back.
-                        Toggle("Autodetect Metadata", isOn: Binding(get: { detectDates && readBacks },
-                                                                    set: { detectDates = $0; readBacks = $0 }))
+                        Toggle("Autodetect Metadata", isOn: $autodetect)
                             .labelsHidden().toggleStyle(.switch)
                     }
                 }

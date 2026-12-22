@@ -343,12 +343,14 @@ struct AutoHeader: View {
         HStack {
             Text(title)
             Spacer()
-            if auto {
-                Text("Auto").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(.quaternary, in: Capsule())
-                    .help(help + ". Turn off in Settings.")
-            }
+            // Always laid out, only hidden: the tag is taller than the title, so adding and removing it
+            // would change the header's height when Autodetect is switched.
+            Text("Auto").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(.quaternary, in: Capsule())
+                .help(auto ? help + ". Turn off in Settings." : "")
+                .opacity(auto ? 1 : 0)
+                .accessibilityHidden(!auto)
         }
     }
 }
