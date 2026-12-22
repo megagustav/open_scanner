@@ -19,7 +19,9 @@ cp Sources/ScannerCore/epson/COPYING "$APP/Contents/Resources/LGPL-2.1.txt"
 
 # libusb (LGPL) ships as a separate, replaceable library inside the app.
 LIBUSB=$(otool -L "$APP/Contents/MacOS/OpenFF680W" | awk '/libusb/ {print $1}')
-cp "$LIBUSB" "$APP/Contents/Frameworks/"
+# Not Homebrew's own copy, which only works on this Mac's macOS: one built for every macOS the app supports.
+BUILT=$(scripts/build-libusb.sh)
+cp "$BUILT" "$APP/Contents/Frameworks/$(basename "$LIBUSB")"
 chmod u+w "$APP/Contents/Frameworks/"*.dylib
 install_name_tool -id "@rpath/$(basename "$LIBUSB")" "$APP/Contents/Frameworks/$(basename "$LIBUSB")"
 install_name_tool -change "$LIBUSB" "@rpath/$(basename "$LIBUSB")" "$APP/Contents/MacOS/OpenFF680W"
